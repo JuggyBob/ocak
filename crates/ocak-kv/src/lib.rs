@@ -27,6 +27,14 @@ struct PageMeta {
     refcount: u32,
     node_id: Option<usize>,
     last_access: u64,
+    /// Number of cache-hit reuses since allocation; pages with `hits > 0` enter the protected SLRU tier.
+    hits: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EvictTier {
+    Probationary,
+    Protected,
 }
 
 #[derive(Debug, Clone)]
@@ -36,8 +44,8 @@ struct Node {
     page: PageId,
     children: FxHashMap<[u32; PAGE_TOKENS], usize>,
     alive: bool,
-    /// If present in `evict_lru`, holds the exact `last_access` key stored there.
-    in_lru: Option<u64>,
+    /// If present in an eviction index, holds `(tier, last_access)` stored there.
+    in_lru: Option<(EvictTier, u64)>,
 }
 
 #[derive(Debug)]
@@ -47,8 +55,12 @@ pub struct RadixPager {
     nodes: Vec<Node>,
     free_nodes: Vec<usize>,
     roots: FxHashMap<[u32; PAGE_TOKENS], usize>,
-    /// Ordered index of evictable leaves (`alive && children.is_empty() && refcount == 0`).
-    evict_lru: BTreeSet<(u64, usize)>,
+    /// Evictable one-shot / probationary leaves (`hits == 0`), ordered by `(last_access, nid)`.
+    evict_prob: BTreeSet<(u64, usize)>,
+    /// Evictable reused / protected leaves (`hits > 0`), ordered by `(last_access, nid)`.
+    evict_prot: BTreeSet<(u64, usize)>,
+    /// Soft cap on protected evictable leaves (75% of capacity) so stale protected entries can be demoted.
+    protected_cap: usize,
     clock: u64,
     stats: PagerStats,
 }
@@ -60,16 +72,20 @@ impl RadixPager {
                 refcount: 0,
                 node_id: None,
                 last_access: 0,
+                hits: 0,
             })
             .collect();
         let free_list = (0..n_pages as PageId).rev().collect();
+        let protected_cap = (n_pages * 3) / 4;
         Self {
             pages,
             free_list,
             nodes: Vec::new(),
             free_nodes: Vec::new(),
             roots: FxHashMap::default(),
-            evict_lru: BTreeSet::new(),
+            evict_prob: BTreeSet::new(),
+            evict_prot: BTreeSet::new(),
+            protected_cap,
             clock: 0,
             stats: PagerStats::default(),
         }
@@ -84,17 +100,50 @@ impl RadixPager {
         self.clock
     }
 
-    fn sync_evictable(&mut self, nid: usize) {
-        if let Some(old_t) = self.nodes[nid].in_lru.take() {
-            self.evict_lru.remove(&(old_t, nid));
+    fn remove_from_evict(&mut self, nid: usize) {
+        if let Some((tier, old_t)) = self.nodes[nid].in_lru.take() {
+            match tier {
+                EvictTier::Probationary => {
+                    self.evict_prob.remove(&(old_t, nid));
+                }
+                EvictTier::Protected => {
+                    self.evict_prot.remove(&(old_t, nid));
+                }
+            }
         }
+    }
+
+    fn sync_evictable(&mut self, nid: usize) {
+        self.remove_from_evict(nid);
         let n = &self.nodes[nid];
         if n.alive && n.children.is_empty() {
             let pm = &self.pages[n.page as usize];
             if pm.refcount == 0 {
                 let t = pm.last_access;
-                self.evict_lru.insert((t, nid));
-                self.nodes[nid].in_lru = Some(t);
+                let tier = if pm.hits > 0 && self.protected_cap > 0 {
+                    EvictTier::Protected
+                } else {
+                    EvictTier::Probationary
+                };
+                match tier {
+                    EvictTier::Probationary => {
+                        self.evict_prob.insert((t, nid));
+                    }
+                    EvictTier::Protected => {
+                        self.evict_prot.insert((t, nid));
+                    }
+                }
+                self.nodes[nid].in_lru = Some((tier, t));
+                // Enforce the protected-tier soft cap by demoting the oldest protected leaf to probationary.
+                while self.evict_prot.len() > self.protected_cap {
+                    let Some((old_t, demoted_nid)) = self.evict_prot.pop_first() else {
+                        break;
+                    };
+                    let pid = self.nodes[demoted_nid].page;
+                    self.pages[pid as usize].hits = 0;
+                    self.evict_prob.insert((old_t, demoted_nid));
+                    self.nodes[demoted_nid].in_lru = Some((EvictTier::Probationary, old_t));
+                }
             }
         }
     }
@@ -115,6 +164,7 @@ impl RadixPager {
                     let pm = &mut self.pages[pid as usize];
                     pm.refcount += 1;
                     pm.last_access = t;
+                    pm.hits = pm.hits.saturating_add(1);
                     self.sync_evictable(nid);
                     matched.push(pid);
                     cur = Some(nid);
@@ -140,11 +190,12 @@ impl RadixPager {
             debug_assert!(pm.node_id.is_none());
             pm.refcount = 1;
             pm.last_access = t;
+            pm.hits = 0;
             self.stats.allocs += 1;
             return Some(pid);
         }
-        // Evict LRU zero-refcount leaf node in O(log N).
-        let (_, nid) = self.evict_lru.pop_first()?;
+        // Scan-resistant SLRU eviction: prefer probationary (single-use) leaves before protected (reused) leaves.
+        let (_, nid) = self.evict_prob.pop_first().or_else(|| self.evict_prot.pop_first())?;
         self.nodes[nid].in_lru = None;
         let pid = self.nodes[nid].page;
         self.unlink_leaf(nid);
@@ -153,15 +204,14 @@ impl RadixPager {
         pm.node_id = None;
         pm.refcount = 1;
         pm.last_access = t;
+        pm.hits = 0;
         self.stats.evictions += 1;
         self.stats.allocs += 1;
         Some(pid)
     }
 
     fn unlink_leaf(&mut self, nid: usize) {
-        if let Some(old_t) = self.nodes[nid].in_lru.take() {
-            self.evict_lru.remove(&(old_t, nid));
-        }
+        self.remove_from_evict(nid);
         let (parent, key) = {
             let n = &mut self.nodes[nid];
             debug_assert!(n.children.is_empty());
@@ -756,5 +806,66 @@ mod tests {
         }
         assert!(p.node_slots() <= 8, "node_slots leaked: {}", p.node_slots());
         assert!(p.stats().evictions > 900);
+    }
+
+    #[test]
+    fn slru_protects_reused_system_prompt_against_oneshot_scans() {
+        // 16-page cache: 4-page shared system prompt + 12-page one-shot scans.
+        // Pure LRU evicts the shared system prompt as soon as a 16-page scan (or two 8-page scans)
+        // arrives; SLRU keeps the reused system prompt in the protected tier and evicts scan leaves first.
+        let mut p = RadixPager::new(16);
+        let sys_prompt = seq(10_000, 4 * PAGE_TOKENS);
+
+        let run_req = |p: &mut RadixPager, toks: &[u32]| -> usize {
+            let m = p.match_prefix(toks);
+            let mut pages = m.pages;
+            let need = toks.len() / PAGE_TOKENS;
+            while pages.len() < need {
+                pages.push(p.alloc_page().unwrap());
+            }
+            p.insert_prefix(toks, &pages);
+            p.release(&pages);
+            m.matched_tokens
+        };
+
+        // Warm and promote the shared system prompt (2 accesses -> hits >= 1 -> protected).
+        assert_eq!(run_req(&mut p, &sys_prompt), 0);
+        assert_eq!(run_req(&mut p, &sys_prompt), 4 * PAGE_TOKENS);
+
+        // Now flood the cache with 10 distinct one-shot 10-page scan prompts (100 pages > 16 capacity).
+        for scan_id in 0..10u32 {
+            let scan = seq(100_000 + scan_id * 1_000, 10 * PAGE_TOKENS);
+            assert_eq!(run_req(&mut p, &scan), 0);
+        }
+
+        // The reused system prompt must still be 100% resident in cache!
+        assert_eq!(run_req(&mut p, &sys_prompt), 4 * PAGE_TOKENS);
+        assert!(p.node_slots() <= 16);
+    }
+
+    #[test]
+    fn slru_demotes_stale_protected_entries_beyond_cap() {
+        // 8-page cache -> protected_cap = 6. Promote 8 distinct single-page prefixes;
+        // the oldest 2 must be demoted to probationary so they are evicted before newer protected ones.
+        let mut p = RadixPager::new(8);
+        let prefixes: Vec<Vec<u32>> = (0..8u32).map(|i| seq(1_000 + i * 100, PAGE_TOKENS)).collect();
+        for pref in &prefixes {
+            let pg = p.alloc_page().unwrap();
+            p.insert_prefix(pref, &[pg]);
+            p.release(&[pg]);
+            // Hit once to promote to protected.
+            let m = p.match_prefix(pref);
+            assert_eq!(m.matched_tokens, PAGE_TOKENS);
+            p.release(&m.pages);
+        }
+        // Allocate 2 new pages: must evict prefixes[0] and prefixes[1] (the demoted oldest ones).
+        let a = p.alloc_page().unwrap();
+        let b = p.alloc_page().unwrap();
+        p.release(&[a, b]);
+        assert_eq!(p.match_prefix(&prefixes[0]).matched_tokens, 0);
+        assert_eq!(p.match_prefix(&prefixes[1]).matched_tokens, 0);
+        let m7 = p.match_prefix(&prefixes[7]);
+        assert_eq!(m7.matched_tokens, PAGE_TOKENS);
+        p.release(&m7.pages);
     }
 }
