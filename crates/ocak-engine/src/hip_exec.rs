@@ -3477,6 +3477,117 @@ impl HipExec {
         }
         Ok(())
     }
+
+    fn forward_batch_collect_hiddens_inner(
+        &mut self,
+        tokens: &[u32],
+        pos0: usize,
+        page_table: &[u32],
+        out: Out,
+        tail: Option<usize>,
+    ) -> Result<Vec<Vec<f32>>, EngineError> {
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        if tokens.len() == 1 {
+            self.forward(
+                tokens[0],
+                pos0,
+                page_table,
+                Out {
+                    logits: out.logits,
+                    hidden: true,
+                },
+            )?;
+            return Ok(vec![self.hidden.clone()]);
+        }
+        for &tok in tokens {
+            if tok as usize >= self.cfg.n_vocab {
+                return Err(EngineError::Context(format!(
+                    "token id {tok} out of range (n_vocab={})",
+                    self.cfg.n_vocab
+                )));
+            }
+        }
+        self.sync_page_table(page_table)?;
+        let map_e = |e: ocak_hip::HipError| EngineError::Backend(e.to_string());
+        let ne = self.cfg.n_embd;
+        let mut hiddens = Vec::with_capacity(tokens.len());
+
+        let mut offset = 0usize;
+        while offset < tokens.len() {
+            let chunk = &tokens[offset..(offset + self.prefill_batch).min(tokens.len())];
+            let chunk_end = offset + chunk.len();
+            let is_last = chunk_end == tokens.len();
+            self.toks_buf.upload_at(0, bytemuck::cast_slice(chunk)).map_err(map_e)?;
+            self.ops
+                .embed_tokens_batch(
+                    &self.stream,
+                    &self.embd.buf,
+                    self.embd.ty,
+                    self.iq_tbl.as_deref(),
+                    &self.toks_buf,
+                    &self.x,
+                    ne as u32,
+                    chunk.len() as u32,
+                )
+                .map_err(map_e)?;
+            self.maybe_inv_hadamard_embd(&self.stream, chunk.len() as u32).map_err(map_e)?;
+            self.run_layers_prefill(&self.stream, pos0 + offset, false, chunk.len(), false)
+                .map_err(map_e)?;
+
+            if is_last && out.logits {
+                let last_off = (chunk.len() - 1) * ne * 4;
+                self.hidden_buf
+                    .copy_from_at_async(0, &self.xn, last_off, ne * 4, &self.stream)
+                    .map_err(map_e)?;
+                self.run_lm_head(&self.hidden_buf)?;
+            }
+            self.stream.synchronize().map_err(map_e)?;
+
+            if let Some((first, rows)) = tail_chunk_window(tokens.len(), offset, chunk.len(), tail) {
+                if first > 0 {
+                    hiddens.resize_with(hiddens.len() + first, Vec::new);
+                }
+                let mut h_chunk = vec![0f32; rows * ne];
+                self.xn
+                    .download_at(first * ne * 4, bytemuck::cast_slice_mut(&mut h_chunk))
+                    .map_err(map_e)?;
+                for h in h_chunk.chunks_exact(ne) {
+                    hiddens.push(h.to_vec());
+                }
+            } else {
+                // Earlier chunk completely outside the requested tail: skip GPU->host download and row allocations.
+                hiddens.resize_with(hiddens.len() + chunk.len(), Vec::new);
+            }
+            if is_last {
+                self.hidden.copy_from_slice(hiddens.last().unwrap());
+                if out.logits {
+                    self.logits_buf
+                        .download(bytemuck::cast_slice_mut(&mut self.logits))
+                        .map_err(map_e)?;
+                }
+            }
+            offset = chunk_end;
+        }
+        Ok(hiddens)
+    }
+}
+
+/// Computes `(first_row_in_chunk, row_count)` to download for a prefill chunk `[offset .. offset + chunk_len]`
+/// of a `total`-token batch when only the final `tail` rows are needed (`None` = all rows).
+/// Returns `None` when the entire chunk lies before the requested tail.
+fn tail_chunk_window(total: usize, offset: usize, chunk_len: usize, tail: Option<usize>) -> Option<(usize, usize)> {
+    let keep_from = match tail {
+        Some(t) => total.saturating_sub(t.max(1)),
+        None => 0,
+    };
+    let chunk_end = offset + chunk_len;
+    if chunk_end <= keep_from {
+        return None;
+    }
+    let first = keep_from.saturating_sub(offset);
+    Some((first, chunk_len - first))
 }
 
 impl Executor for HipExec {
@@ -3663,80 +3774,26 @@ impl Executor for HipExec {
         page_table: &[u32],
         out: Out,
     ) -> Result<Vec<Vec<f32>>, EngineError> {
-        if tokens.is_empty() {
-            return Ok(Vec::new());
-        }
-        if tokens.len() == 1 {
-            self.forward(
-                tokens[0],
-                pos0,
-                page_table,
-                Out {
-                    logits: out.logits,
-                    hidden: true,
-                },
-            )?;
-            return Ok(vec![self.hidden.clone()]);
-        }
-        for &tok in tokens {
-            if tok as usize >= self.cfg.n_vocab {
-                return Err(EngineError::Context(format!(
-                    "token id {tok} out of range (n_vocab={})",
-                    self.cfg.n_vocab
-                )));
-            }
-        }
-        self.sync_page_table(page_table)?;
-        let map_e = |e: ocak_hip::HipError| EngineError::Backend(e.to_string());
-        let ne = self.cfg.n_embd;
-        let mut hiddens = Vec::with_capacity(tokens.len());
+        self.forward_batch_collect_hiddens_inner(tokens, pos0, page_table, out, None)
+    }
 
-        let mut offset = 0usize;
-        while offset < tokens.len() {
-            let chunk = &tokens[offset..(offset + self.prefill_batch).min(tokens.len())];
-            let is_last = offset + chunk.len() == tokens.len();
-            self.toks_buf.upload_at(0, bytemuck::cast_slice(chunk)).map_err(map_e)?;
-            self.ops
-                .embed_tokens_batch(
-                    &self.stream,
-                    &self.embd.buf,
-                    self.embd.ty,
-                    self.iq_tbl.as_deref(),
-                    &self.toks_buf,
-                    &self.x,
-                    ne as u32,
-                    chunk.len() as u32,
-                )
-                .map_err(map_e)?;
-            self.maybe_inv_hadamard_embd(&self.stream, chunk.len() as u32).map_err(map_e)?;
-            self.run_layers_prefill(&self.stream, pos0 + offset, false, chunk.len(), false)
-                .map_err(map_e)?;
-
-            if is_last && out.logits {
-                let last_off = (chunk.len() - 1) * ne * 4;
-                self.hidden_buf
-                    .copy_from_at_async(0, &self.xn, last_off, ne * 4, &self.stream)
-                    .map_err(map_e)?;
-                self.run_lm_head(&self.hidden_buf)?;
-            }
-            self.stream.synchronize().map_err(map_e)?;
-
-            let mut h_chunk = vec![0f32; chunk.len() * ne];
-            self.xn.download_at(0, bytemuck::cast_slice_mut(&mut h_chunk)).map_err(map_e)?;
-            for h in h_chunk.chunks_exact(ne) {
-                hiddens.push(h.to_vec());
-            }
-            if is_last {
-                self.hidden.copy_from_slice(hiddens.last().unwrap());
-                if out.logits {
-                    self.logits_buf
-                        .download(bytemuck::cast_slice_mut(&mut self.logits))
-                        .map_err(map_e)?;
-                }
-            }
-            offset += chunk.len();
-        }
-        Ok(hiddens)
+    fn forward_batch_collect_hiddens_tail(
+        &mut self,
+        tokens: &[u32],
+        pos0: usize,
+        page_table: &[u32],
+        tail: usize,
+    ) -> Result<Vec<Vec<f32>>, EngineError> {
+        self.forward_batch_collect_hiddens_inner(
+            tokens,
+            pos0,
+            page_table,
+            Out {
+                logits: true,
+                hidden: true,
+            },
+            Some(tail.max(1)),
+        )
     }
 
     fn forward_verify2(
@@ -4877,6 +4934,20 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn tail_chunk_window_slices_only_needed_rows() {
+        // 1024-token prompt in two 512-token chunks, tail = 256 -> chunk 0 skipped, chunk 1 downloads rows 256..512.
+        assert_eq!(tail_chunk_window(1024, 0, 512, Some(256)), None);
+        assert_eq!(tail_chunk_window(1024, 512, 512, Some(256)), Some((256, 256)));
+        // 600-token prompt in 512 + 88 chunks, tail = 256 -> keep_from = 344 -> chunk 0: 344..512 (168), chunk 1: 0..88.
+        assert_eq!(tail_chunk_window(600, 0, 512, Some(256)), Some((344, 168)));
+        assert_eq!(tail_chunk_window(600, 512, 88, Some(256)), Some((0, 88)));
+        // tail = None downloads every chunk in full.
+        assert_eq!(tail_chunk_window(1024, 0, 512, None), Some((0, 512)));
+        // tail = 0 clamps to 1 so the final row (self.hidden) is always downloaded.
+        assert_eq!(tail_chunk_window(512, 0, 512, Some(0)), Some((511, 1)));
     }
 
     #[test]
