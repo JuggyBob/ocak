@@ -1265,11 +1265,19 @@ pub struct Qwen4Mem {
     pub expert_layer: u64,
     /// Activation scratch of the batched kernels.
     pub scratch: u64,
-    /// KV cache plus indexer caches per 16 tokens of context.
+    /// KV cache plus VRAM-resident indexer caches per 16 tokens of context.
     pub page_bytes: u64,
+    /// Unpooled raw indexer keys per 16 tokens of context (stored in host-visible GTT unless `OCAK_QWEN4_RAW_GTT=0`).
+    pub raw_page_bytes: u64,
     /// Bytes per 16-token page of the largest single Vulkan buffer: one attention layer's KV (every layer has its own
     /// buffer, as do its indexer caches), which is what Vulkan's 4 GiB storage-buffer limit applies to.
     pub kv_buffer_page_bytes: u64,
+}
+
+/// True when Qwen4's unpooled raw indexer keys (`ix.raw`, written once per token and pooled once per 16 tokens)
+/// should live in host-visible GTT instead of VRAM. Default on; `OCAK_QWEN4_RAW_GTT=0` keeps them in VRAM.
+pub(crate) fn qwen4_raw_in_gtt() -> bool {
+    !std::env::var("OCAK_QWEN4_RAW_GTT").is_ok_and(|v| v == "0")
 }
 
 /// True when the file carries its own MTP block after the main layers (the layout llama.cpp converters write:
@@ -1321,8 +1329,13 @@ impl Qwen4Mem {
             .unwrap_or(0) as u64;
         let kv_buffer_page_bytes = ocak_vk_page_words(n_kv, hd) as u64 * 4;
         let mut page = n_full * kv_buffer_page_bytes;
+        let mut raw_page_bytes = 0u64;
         if let Some(blocks) = 16u64.checked_div(kpool) {
-            page += n_full * (16 * idx_dim * 4 + blocks * idx_dim * 4);
+            raw_page_bytes = n_full * (16 * idx_dim * 4);
+            if !qwen4_raw_in_gtt() {
+                page += raw_page_bytes;
+            }
+            page += n_full * (blocks * idx_dim * 4);
             // The indexer's score scratch: one row of blocks per prefill-batch token.
             page += prefill_batch as u64 * blocks * 4;
         }
@@ -1332,6 +1345,7 @@ impl Qwen4Mem {
             expert_layer,
             scratch: 416 << 20, // 600 MiB of Bufs minus the 184 MiB that aliased scratch no longer allocates
             page_bytes: page,
+            raw_page_bytes,
             kv_buffer_page_bytes,
         })
     }
