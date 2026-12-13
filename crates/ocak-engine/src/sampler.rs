@@ -42,6 +42,7 @@ pub struct Sampler {
     recent: Vec<u32>,
     cand_buf: Vec<(u32, f32)>,
     w_buf: Vec<f32>,
+    penalty_buf: Vec<u32>,
 }
 
 impl Sampler {
@@ -67,6 +68,7 @@ impl Sampler {
             recent: Vec::new(),
             cand_buf: Vec::new(),
             w_buf: Vec::new(),
+            penalty_buf: Vec::new(),
         }
     }
 
@@ -113,19 +115,28 @@ impl Sampler {
         }
         if p.repeat_last_n > 0 && (p.repeat_penalty != 1.0 || p.presence_penalty != 0.0 || p.frequency_penalty != 0.0) {
             let start = self.recent.len().saturating_sub(p.repeat_last_n);
-            let mut counts: std::collections::HashMap<u32, u32> = Default::default();
-            for &t in &self.recent[start..] {
-                *counts.entry(t).or_default() += 1;
-            }
-            for (t, c) in counts {
-                let Some(l) = logits.get_mut(t as usize) else { continue };
-                if l.is_finite() {
-                    if *l > 0.0 {
-                        *l /= p.repeat_penalty
-                    } else {
-                        *l *= p.repeat_penalty
+            let slice = &self.recent[start..];
+            if !slice.is_empty() {
+                self.penalty_buf.clear();
+                self.penalty_buf.extend_from_slice(slice);
+                self.penalty_buf.sort_unstable();
+                let mut i = 0usize;
+                while i < self.penalty_buf.len() {
+                    let t = self.penalty_buf[i];
+                    let mut c = 1u32;
+                    while i + (c as usize) < self.penalty_buf.len() && self.penalty_buf[i + (c as usize)] == t {
+                        c += 1;
                     }
-                    *l -= c as f32 * p.frequency_penalty + p.presence_penalty;
+                    i += c as usize;
+                    let Some(l) = logits.get_mut(t as usize) else { continue };
+                    if l.is_finite() {
+                        if *l > 0.0 {
+                            *l /= p.repeat_penalty
+                        } else {
+                            *l *= p.repeat_penalty
+                        }
+                        *l -= c as f32 * p.frequency_penalty + p.presence_penalty;
+                    }
                 }
             }
         }
@@ -139,13 +150,17 @@ impl Sampler {
         let cmp = |a: &(u32, f32), b: &(u32, f32)| b.1.total_cmp(&a.1);
         if p.top_k > 0 && p.top_k <= 1024 {
             // Small top-k: one streaming pass keeping the k largest (no copy of the whole
-            // vocabulary, no full partition).
-            let mut cand = top_k_scan(logits, p.top_k);
+            // vocabulary, no full partition), reusing `self.cand_buf`.
+            let mut cand = std::mem::take(&mut self.cand_buf);
+            top_k_scan_into(logits, p.top_k, &mut cand);
             if cand.is_empty() {
+                self.cand_buf = cand;
                 return 0;
             }
             cand.sort_by(cmp);
-            return self.sample_sorted(&cand, &p);
+            let picked = self.sample_sorted(&cand, &p);
+            self.cand_buf = cand;
+            return picked;
         }
         if p.top_k == 0 && p.top_p >= 1.0 && p.min_p > 0.0 && p.min_p <= 1.0 {
             // min-p only (the common OpenAI-client default): a token survives iff exp((v - mx) / T) >= min_p,
@@ -281,9 +296,13 @@ impl Sampler {
     /// Draw from candidates sorted by descending logit, applying temperature, min_p and top_p.
     fn sample_sorted(&mut self, cand: &[(u32, f32)], p: &SamplerParams) -> u32 {
         let mx = cand[0].1;
-        let mut probs: Vec<f32> = cand.iter().map(|c| ((c.1 - mx) / p.temperature).exp()).collect();
+        let inv_t = 1.0 / p.temperature;
+        let mut probs = std::mem::take(&mut self.w_buf);
+        probs.clear();
+        probs.extend(cand.iter().map(|c| ((c.1 - mx) * inv_t).exp()));
         let sum: f32 = probs.iter().sum();
-        probs.iter_mut().for_each(|v| *v /= sum);
+        let inv_sum = 1.0 / sum;
+        probs.iter_mut().for_each(|v| *v *= inv_sum);
         let mut keep = probs.len();
         if p.min_p > 0.0 {
             let thr = probs[0] * p.min_p;
@@ -303,48 +322,60 @@ impl Sampler {
         }
         let total: f32 = probs[..keep].iter().sum();
         let mut r = self.next_f32() * total;
+        let mut picked = cand[keep - 1].0;
         for i in 0..keep {
             r -= probs[i];
             if r <= 0.0 {
-                return cand[i].0;
+                picked = cand[i].0;
+                break;
             }
         }
-        cand[keep - 1].0
+        self.w_buf = probs;
+        picked
     }
 }
 
-/// The k largest finite logits as (id, logit), unordered, in one pass over the vocabulary.
-fn top_k_scan(logits: &[f32], k: usize) -> Vec<(u32, f32)> {
+/// The k largest finite logits as (id, logit), unordered, in one pass over the vocabulary,
+/// reusing `out` to avoid per-token heap allocations.
+fn top_k_scan_into(logits: &[f32], k: usize, out: &mut Vec<(u32, f32)>) {
+    out.clear();
     if k > 64 {
-        return top_k_heap(logits, k);
+        top_k_heap_into(logits, k, out);
+        return;
     }
-    let mut top: Vec<(u32, f32)> = Vec::with_capacity(k);
-    let (mut min_i, mut min_v) = (0usize, f32::INFINITY);
+    out.reserve(k);
+    let mut idx = 0usize;
+    // Phase 1: fill the first k finite logits.
+    while idx < logits.len() && out.len() < k {
+        let v = logits[idx];
+        if v.is_finite() {
+            out.push((idx as u32, v));
+        }
+        idx += 1;
+    }
+    if out.len() < k || idx >= logits.len() {
+        return;
+    }
     let refresh = |top: &[(u32, f32)]| {
         top.iter()
             .enumerate()
             .fold((0usize, f32::INFINITY), |b, (i, c)| if c.1 < b.1 { (i, c.1) } else { b })
     };
-    for (i, &v) in logits.iter().enumerate() {
-        if !v.is_finite() {
-            continue;
-        }
-        if top.len() < k {
-            top.push((i as u32, v));
-            if top.len() == k {
-                (min_i, min_v) = refresh(&top);
-            }
-        } else if v > min_v {
-            top[min_i] = (i as u32, v);
-            (min_i, min_v) = refresh(&top);
+    let (mut min_i, mut min_v) = refresh(out);
+    // Phase 2: hot scan over the remaining vocabulary. Because `min_v` is finite,
+    // `v > min_v` is false for all NaN and -inf values, so `v.is_finite()` only runs
+    // on the rare elements that beat the current k-th threshold.
+    for (offset, &v) in logits[idx..].iter().enumerate() {
+        if v > min_v && v.is_finite() {
+            out[min_i] = ((idx + offset) as u32, v);
+            (min_i, min_v) = refresh(out);
         }
     }
-    top
 }
 
 /// `top_k_scan` for larger k: a min-heap of the k best, O(n log k) instead of an O(k) minimum search per
-/// replacement (2.2 ms at k = 1000 over 248k logits).
-fn top_k_heap(logits: &[f32], k: usize) -> Vec<(u32, f32)> {
+/// replacement, with the current minimum threshold cached in a register so the hot scan skips heap peeks.
+fn top_k_heap_into(logits: &[f32], k: usize, out: &mut Vec<(u32, f32)>) {
     use std::cmp::{Ordering, Reverse};
     use std::collections::BinaryHeap;
     #[derive(PartialEq)]
@@ -362,18 +393,33 @@ fn top_k_heap(logits: &[f32], k: usize) -> Vec<(u32, f32)> {
         }
     }
     let mut heap: BinaryHeap<Reverse<Item>> = BinaryHeap::with_capacity(k + 1);
-    for (i, &v) in logits.iter().enumerate() {
-        if !v.is_finite() {
-            continue;
+    let mut idx = 0usize;
+    while idx < logits.len() && heap.len() < k {
+        let v = logits[idx];
+        if v.is_finite() {
+            heap.push(Reverse(Item(v, idx as u32)));
         }
-        if heap.len() < k {
-            heap.push(Reverse(Item(v, i as u32)));
-        } else if heap.peek().is_some_and(|Reverse(m)| v > m.0) {
-            heap.pop();
-            heap.push(Reverse(Item(v, i as u32)));
+        idx += 1;
+    }
+    if heap.len() == k && idx < logits.len() {
+        let mut min_v = heap.peek().unwrap().0 .0;
+        for (offset, &v) in logits[idx..].iter().enumerate() {
+            if v > min_v && v.is_finite() {
+                heap.pop();
+                heap.push(Reverse(Item(v, (idx + offset) as u32)));
+                min_v = heap.peek().unwrap().0 .0;
+            }
         }
     }
-    heap.into_iter().map(|Reverse(Item(v, i))| (i, v)).collect()
+    out.clear();
+    out.extend(heap.into_iter().map(|Reverse(Item(v, i))| (i, v)));
+}
+
+#[cfg(test)]
+fn top_k_heap(logits: &[f32], k: usize) -> Vec<(u32, f32)> {
+    let mut out = Vec::with_capacity(k);
+    top_k_heap_into(logits, k, &mut out);
+    out
 }
 
 #[cfg(test)]
