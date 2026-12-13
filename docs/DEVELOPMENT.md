@@ -215,8 +215,7 @@ Decided against, or not possible here, with the reason:
 - **Intel and NVIDIA GPUs**: never run (no hardware here). The Vulkan path pins subgroup sizes, which is
   the part most likely to need work there; HIP is AMD-only.
 - **Phi-3, OLMo 2, Gemma 2 (added 2026-12-02, see docs/COMPATIBILITY.md)**: Phi-3, OLMo 2,
-  and Gemma 2 all run on Vulkan, HIP and CPU. On Vulkan, Gemma 2 prefill uses the plain attention kernel because the flash-style prefill
-  kernel has no soft-cap variant; on HIP, attention logit soft-capping runs in all attention kernels (split-K, flash prefill, plain, and slots). Gemma 2 27B is rejected (its query scale cannot be folded into QK-norm weights
+  and Gemma 2 all run on Vulkan, HIP and CPU. Attention logit soft-capping runs in all attention kernels on both Vulkan (including flash prefill `attention_prefill.comp`) and HIP (split-K, flash prefill, plain, and slots). Gemma 2 27B is rejected (its query scale cannot be folded into QK-norm weights
   because Gemma 2 has no QK-norm).
 - **HIP on RDNA3 / RDNA4**: all kernel modules compile for gfx1100 and gfx1201 through a source rewrite applied only
   on those targets (`prelude::portable_for_rdna3`); never run on that hardware.

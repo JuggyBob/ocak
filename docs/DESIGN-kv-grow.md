@@ -169,3 +169,11 @@ conversation cache is empty; it needs the same code run in reverse plus promotio
   construction: at that context a fresh load keeps 16 layers on the CPU, and so does growth.
   The shrink waits up to 3 s for amdgpu telemetry to show the memory just freed (it is released lazily; without the wait the
   planner saw 1.4 GB too little and gave back a smaller expert cache, 36 tok/s instead of 66).
+- **Independent MTP capacity (Dec 2026):** `GMtp` keeps its own token capacity (`MTP_CAP0 = 4096`, ~10 MiB) instead of
+  scaling with `self.cap`, growing via `ensure_mtp_cap` only if a single reply generates past 4k tokens. Frees +310 MiB
+  VRAM at 131k (+5 cache slots/layer on UD-IQ4_XS) and +810 MiB at 336k with byte-identical output.
+- **Unpooled raw indexer keys in GTT (Dec 2026):** `ix.raw` (5.12 KB/token, written once per token and pooled every 16
+  tokens, never read by `idx_score` or attention) lives in host-visible GTT by default (`OCAK_QWEN4_RAW_GTT=0` restores
+  VRAM). Frees +639 MiB VRAM at 131k (+1 full resident expert layer and 42 -> 48 cache slots/layer on UD-IQ4_XS, decode
+  67.6 -> 69.7 tok/s) and raises the 12 GB RX 6700 XT Q8-KV max context from `336,384` to `531,200` tokens (+58%) with
+  byte-identical FP32 output.
