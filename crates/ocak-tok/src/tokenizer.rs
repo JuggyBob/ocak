@@ -497,106 +497,113 @@ impl Tokenizer {
     /// Gemma 4 tokenizer (llama.cpp `gemma4` pre-tokenizer): split into runs of non-newlines and runs of newlines,
     /// map spaces to `▁`, then BPE-merge UTF-8 characters. A newline-only run that is itself a token stays whole.
     fn encode_gemma4(&self, text: &str, out: &mut Vec<u32>) {
-        let mut words: Vec<&str> = Vec::new();
+        struct Node {
+            start: u32,
+            end: u32,
+            prev: u32,
+            next: u32,
+            gen: u32,
+            /// Token id of this symbol (`u32::MAX`: not a vocabulary token, so it never merges).
+            id: u32,
+            alive: bool,
+        }
+        const NONE: u32 = u32::MAX;
+        // (rank, left, right, left gen, right gen, merged token id)
+        type Cand = Reverse<(u32, u32, u32, u32, u32, u32)>;
+        let mut mapped = String::new();
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut heap: BinaryHeap<Cand> = BinaryHeap::new();
+        let has_merges = !self.merge_ranks.is_empty();
+
         let mut start = 0usize;
-        let mut in_nl = false;
-        for (i, ch) in text.char_indices() {
-            let nl = ch == '\n';
-            if i > 0 && nl != in_nl {
-                words.push(&text[start..i]);
-                start = i;
+        let bytes_all = text.as_bytes();
+        while start < bytes_all.len() {
+            let is_nl = bytes_all[start] == b'\n';
+            let mut end = start + 1;
+            while end < bytes_all.len() && (bytes_all[end] == b'\n') == is_nl {
+                end += 1;
             }
-            in_nl = nl;
-        }
-        if start < text.len() {
-            words.push(&text[start..]);
-        }
-        for word in words {
-            if word.bytes().all(|b| b == b'\n') {
+            let word = &text[start..end];
+            start = end;
+
+            if is_nl {
                 if let Some(&id) = self.tok_to_id.get(word) {
                     out.push(id);
                     continue;
                 }
             }
-            let mapped: String = word.chars().map(|c| if c == ' ' { '\u{2581}' } else { c }).collect();
-            // Symbols as (start, end) byte ranges into `mapped`, merged by lowest rank (leftmost on ties) with a
-            // linked list + min-heap: O(n log n), so one huge newline-free line cannot stall a worker.
-            const NONE: usize = usize::MAX;
-            let mut st: Vec<(usize, usize)> = mapped.char_indices().map(|(i, c)| (i, i + c.len_utf8())).collect();
-            let n = st.len();
-            let mut prev: Vec<usize> = (0..n).map(|i| if i == 0 { NONE } else { i - 1 }).collect();
-            let mut next: Vec<usize> = (0..n).map(|i| if i + 1 == n { NONE } else { i + 1 }).collect();
-            let mut alive = vec![true; n];
-            let mut gen = vec![0u32; n];
-            let mut heap: BinaryHeap<Reverse<(usize, usize, usize, u32, u32)>> = BinaryHeap::new();
-            // Token id of each symbol (`u32::MAX`: not a vocabulary token, so it never merges).
-            let mut ids: Vec<u32> = st
-                .iter()
-                .map(|&(a, b)| self.tok_to_id.get(&mapped[a..b]).copied().unwrap_or(u32::MAX))
-                .collect();
-            let pair = |ids: &[u32], l: usize, r: usize| -> Option<(u32, u32)> {
-                if ids[l] == u32::MAX || ids[r] == u32::MAX {
-                    return None;
+            mapped.clear();
+            nodes.clear();
+            for ch in word.chars() {
+                let c = if ch == ' ' { '\u{2581}' } else { ch };
+                let a = mapped.len();
+                mapped.push(c);
+                let b = mapped.len();
+                let id = self.tok_to_id.get(&mapped[a..b]).copied().unwrap_or(u32::MAX);
+                let iu = nodes.len() as u32;
+                nodes.push(Node {
+                    start: a as u32,
+                    end: b as u32,
+                    prev: if iu == 0 { NONE } else { iu - 1 },
+                    next: iu + 1,
+                    gen: 0,
+                    id,
+                    alive: true,
+                });
+            }
+            if let Some(last) = nodes.last_mut() {
+                last.next = NONE;
+            }
+            if has_merges && nodes.len() >= 2 {
+                heap.clear();
+                let try_push = |l: u32, r: u32, nodes: &[Node], heap: &mut BinaryHeap<Cand>| {
+                    if l == NONE || r == NONE {
+                        return;
+                    }
+                    let nl = &nodes[l as usize];
+                    let nr = &nodes[r as usize];
+                    if !nl.alive || !nr.alive || nl.id == u32::MAX || nr.id == u32::MAX {
+                        return;
+                    }
+                    if let Some(&(rank, merged)) = self.merge_ranks.get(&merge_key(nl.id, nr.id)) {
+                        heap.push(Reverse((rank, l, r, nl.gen, nr.gen, merged)));
+                    }
+                };
+                for i in 0..(nodes.len() - 1) as u32 {
+                    try_push(i, i + 1, &nodes, &mut heap);
                 }
-                self.merge_ranks.get(&merge_key(ids[l], ids[r])).copied()
-            };
-            for i in 0..n.saturating_sub(1) {
-                if let Some((r, _)) = pair(&ids, i, i + 1) {
-                    heap.push(Reverse((r as usize, i, i + 1, 0, 0)));
+                while let Some(Reverse((_, l, r, gl, gr, merged))) = heap.pop() {
+                    let (lu, ru) = (l as usize, r as usize);
+                    if !nodes[lu].alive || !nodes[ru].alive || nodes[lu].next != r || nodes[lu].gen != gl || nodes[ru].gen != gr {
+                        continue;
+                    }
+                    nodes[lu].end = nodes[ru].end;
+                    nodes[lu].id = merged;
+                    nodes[lu].gen += 1;
+                    nodes[ru].alive = false;
+                    let rn = nodes[ru].next;
+                    nodes[lu].next = rn;
+                    if rn != NONE {
+                        nodes[rn as usize].prev = l;
+                    }
+                    try_push(nodes[lu].prev, l, &nodes, &mut heap);
+                    try_push(l, rn, &nodes, &mut heap);
                 }
             }
-            while let Some(Reverse((_, l, r, gl, gr))) = heap.pop() {
-                if !alive[l] || !alive[r] || next[l] != r || gen[l] != gl || gen[r] != gr {
-                    continue;
-                }
-                let merged = self.merge_ranks[&merge_key(ids[l], ids[r])].1;
-                st[l].1 = st[r].1;
-                ids[l] = merged;
-                gen[l] += 1;
-                alive[r] = false;
-                let rn = next[r];
-                next[l] = rn;
-                if rn != NONE {
-                    prev[rn] = l;
-                }
-                if prev[l] != NONE {
-                    let p = prev[l];
-                    if let Some((rk, _)) = pair(&ids, p, l) {
-                        heap.push(Reverse((rk as usize, p, l, gen[p], gen[l])));
-                    }
-                }
-                if rn != NONE {
-                    if let Some((rk, _)) = pair(&ids, l, rn) {
-                        heap.push(Reverse((rk as usize, l, rn, gen[l], gen[rn])));
-                    }
-                }
-            }
-            let mut syms: Vec<(usize, usize)> = Vec::with_capacity(n);
-            let mut cur = if n == 0 { NONE } else { 0 };
+            let mut cur = if nodes.is_empty() { NONE } else { 0 };
             while cur != NONE {
-                syms.push(st[cur]);
-                cur = next[cur];
-            }
-            for (a, b) in syms {
-                let sym = &mapped[a..b];
-                if let Some(&id) = self.tok_to_id.get(sym) {
-                    out.push(id);
+                let n = &nodes[cur as usize];
+                if n.id != u32::MAX {
+                    out.push(n.id);
                 } else {
-                    // Unknown piece: one token per character, else its UTF-8 bytes as `<0xXX>` tokens.
-                    let mut buf = [0u8; 4];
-                    for ch in sym.chars() {
-                        let c = ch.encode_utf8(&mut buf);
-                        if let Some(&id) = self.tok_to_id.get(&*c) {
+                    // Unmerged unknown character: emit its UTF-8 bytes as `<0xXX>` tokens.
+                    for &byte in &mapped.as_bytes()[n.start as usize..n.end as usize] {
+                        if let Some(id) = self.byte_tokens[byte as usize] {
                             out.push(id);
-                        } else {
-                            for &byte in c.as_bytes() {
-                                if let Some(id) = self.byte_tokens[byte as usize] {
-                                    out.push(id);
-                                }
-                            }
                         }
                     }
                 }
+                cur = n.next;
             }
         }
     }
