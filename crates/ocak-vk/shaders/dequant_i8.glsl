@@ -127,8 +127,12 @@ void dqi8(uint rb, uint k0, out uint q0, out uint q1, out float d, out float m) 
     uint g = (n >> 5) & 3u;
     uint l = n & 31u;
     uint is = half_ * 8u + 2u * g + (l >> 4);
-    uint lo4 = (is < 8u) ? (uint(w[b + 96u + is]) & 0xFu) : (uint(w[b + 96u + is - 8u]) >> 4);
-    uint hi2 = (uint(w[b + 104u + (is & 3u)]) >> (2u * (is >> 2))) & 3u;
+    // 110-byte blocks are 2-byte aligned: read scales + f16 d via word-backed loads instead of byte loads.
+    uint lo_pair = u16at(b + 96u + ((is & 7u) & ~1u));
+    uint lo_byte = (lo_pair >> (((is & 1u) << 3))) & 0xFFu;
+    uint lo4 = (is < 8u) ? (lo_byte & 0xFu) : (lo_byte >> 4);
+    uint hi_w = bytes4(b + 104u);
+    uint hi2 = (hi_w >> ((is & 3u) * 8u + 2u * (is >> 2))) & 3u;
     d = f16at(b + 108u) * float(int(lo4 | (hi2 << 4)) - 32);
     m = 0.0;
     uint qo = b + 32u + half_ * 32u + l;
@@ -143,23 +147,38 @@ void dqi8(uint rb, uint k0, out uint q0, out uint q1, out float d, out float m) 
     uint b = rb + (k0 >> 5) * 18u;
     d = f16at(b);
     uint qo = b + 2u;
-#else
-    uint b = rb + (k0 >> 8) * 136u;
-    uint ib = (k0 >> 5) & 7u;
-    uint shb = uint(w[b + 2u]) | (uint(w[b + 3u]) << 8);
-    uint sl = uint(w[b + 4u + ib / 2u]);
-    int ls = int((sl >> (4u * (ib & 1u))) & 0xFu) | int(((shb >> (2u * ib)) & 3u) << 4);
-    d = f16at(b) * float(ls - 32);
-    uint qo = b + 8u + ib * 16u;
-#endif
-    m = 0.0;
     uint p = k0 & 31u;
     uint so = qo + (p & 15u);
+    uint qw0 = bytes4(so);
+    uint qw1 = bytes4(so + 4u);
+#else
+    // 136-byte blocks are 4-byte aligned: d, scales_h, scales_l and the 8 packed nibble bytes are four aligned word loads.
+    uint b = rb + (k0 >> 8) * 136u;
+    uint ib = (k0 >> 5) & 7u;
+    uint wb = b >> 2;
+    uint w0 = w32[wb];
+    uint w1 = w32[wb + 1u];
+    int ls = int((w1 >> (4u * ib)) & 0xFu) | int(((w0 >> (16u + 2u * ib)) & 3u) << 4);
+    d = unpackHalf2x16(w0).x * float(ls - 32);
+    uint p = k0 & 31u;
+    uint sw = (b + 8u + ib * 16u + (p & 15u)) >> 2;
+    uint qw0 = w32[sw];
+    uint qw1 = w32[sw + 1u];
+#endif
+    m = 0.0;
     uint nsh = (p >> 4) * 4u;
-    int v[8];
-    for (uint i = 0u; i < 8u; i++) v[i] = int(TBL(1920u + ((uint(w[so + i]) >> nsh) & 0xFu)));
-    q0 = pack4(v[0], v[1], v[2], v[3]);
-    q1 = pack4(v[4], v[5], v[6], v[7]);
+    q0 = pack4(
+        int(TBL(1920u + ((qw0 >> nsh) & 0xFu))),
+        int(TBL(1920u + ((qw0 >> (8u + nsh)) & 0xFu))),
+        int(TBL(1920u + ((qw0 >> (16u + nsh)) & 0xFu))),
+        int(TBL(1920u + ((qw0 >> (24u + nsh)) & 0xFu)))
+    );
+    q1 = pack4(
+        int(TBL(1920u + ((qw1 >> nsh) & 0xFu))),
+        int(TBL(1920u + ((qw1 >> (8u + nsh)) & 0xFu))),
+        int(TBL(1920u + ((qw1 >> (16u + nsh)) & 0xFu))),
+        int(TBL(1920u + ((qw1 >> (24u + nsh)) & 0xFu)))
+    );
 #elif defined(IQ3_S) || defined(IQ3_XXS) || defined(IQ2_XS) || defined(IQ2_S) || defined(IQ2_XXS)
     // 256-weight superblock grid formats: 8 weights = 8 unsigned grid bytes with sign bits.
     uint t = (k0 & 255u) >> 3;
