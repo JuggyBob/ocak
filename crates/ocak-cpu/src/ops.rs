@@ -3,10 +3,22 @@ pub const PAGE: usize = 16;
 
 pub fn rms_norm(x: &[f32], w: &[f32], out: &mut [f32], eps: f32) {
     let n = x.len();
-    let ss: f32 = x.iter().map(|v| v * v).sum::<f32>() / n as f32;
-    let s = 1.0 / (ss + eps).sqrt();
-    for i in 0..n {
-        out[i] = x[i] * s * w[i];
+    // 8-way unrolled sum-of-squares breaks the serial FP add latency chain for SIMD auto-vectorization.
+    let mut acc = [0.0f32; 8];
+    let chunks = x.chunks_exact(8);
+    let rem = chunks.remainder();
+    for c in chunks {
+        for j in 0..8 {
+            acc[j] += c[j] * c[j];
+        }
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]) + (acc[4] + acc[5]) + (acc[6] + acc[7]);
+    for &v in rem {
+        sum += v * v;
+    }
+    let s = 1.0 / (sum / n as f32 + eps).sqrt();
+    for ((o, &xi), &wi) in out.iter_mut().zip(x).zip(w) {
+        *o = xi * s * wi;
     }
 }
 
@@ -81,17 +93,15 @@ pub fn gdn_v_tiled_to_grouped(src: &[f32], dst: &mut [f32], n_k_heads: usize, n_
 
 /// Gated GELU (tanh form, Gemma): `out = gelu(gate) * up`.
 pub fn geglu(gate: &[f32], up: &[f32], out: &mut [f32]) {
-    for i in 0..gate.len() {
-        let g = gate[i];
+    for ((o, &g), &u) in out.iter_mut().zip(gate).zip(up) {
         let t = 0.797_884_6 * (g + 0.044715 * g * g * g);
-        out[i] = 0.5 * g * (1.0 + t.tanh()) * up[i];
+        *o = 0.5 * g * (1.0 + t.tanh()) * u;
     }
 }
 
 pub fn swiglu(gate: &[f32], up: &[f32], out: &mut [f32]) {
-    for i in 0..gate.len() {
-        let g = gate[i];
-        out[i] = g / (1.0 + (-g).exp()) * up[i];
+    for ((o, &g), &u) in out.iter_mut().zip(gate).zip(up) {
+        *o = g / (1.0 + (-g).exp()) * u;
     }
 }
 
