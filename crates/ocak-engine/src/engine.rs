@@ -2952,7 +2952,8 @@ fn build_draft_model(path: &Path, target_tok: &Tokenizer, opts: &EngineOptions) 
 const LOOKUP_MAX_DRAFTS: usize = 3;
 
 /// Prompt-lookup draft: finds the most recent earlier occurrence of the longest suffix n-gram
-/// (3 tokens: shorter matches are common in ordinary text and cost more verify steps than they save) of `tokens` and returns up to `k` tokens that followed it.
+/// (4-gram first for precision on repetitive code/JSON, falling back to 3-gram; shorter matches are
+/// too noisy) of `tokens` and returns up to `k` tokens that followed it.
 fn lookup_draft(tokens: &[u32], k: usize) -> Vec<u32> {
     const WINDOW: usize = 32 * 1024;
     let len = tokens.len();
@@ -2960,15 +2961,17 @@ fn lookup_draft(tokens: &[u32], k: usize) -> Vec<u32> {
         return Vec::new();
     }
     let lo = len.saturating_sub(WINDOW);
-    for n in [3usize] {
+    for n in [4usize, 3usize] {
         if len < n + 1 {
             continue;
         }
         let suffix = &tokens[len - n..];
+        let s0 = suffix[0];
+        let s_last = suffix[n - 1];
         // Candidate start `i` has tokens[i..i+n] == suffix and at least one token after it.
         let mut i = len - n - 1;
         loop {
-            if tokens[i..i + n] == *suffix {
+            if tokens[i] == s0 && tokens[i + n - 1] == s_last && tokens[i..i + n] == *suffix {
                 let from = i + n;
                 let take = k.min(len - from);
                 if take > 0 {
@@ -4199,6 +4202,11 @@ mod tests {
         // never reads past the end; no match -> empty
         assert!(lookup_draft(&[1, 2, 3, 4, 5, 6], 3).is_empty());
         assert!(lookup_draft(&[1, 2, 3], 3).is_empty());
+        // a 4-gram match wins over a closer spurious 3-gram match
+        assert_eq!(
+            lookup_draft(&[10, 1, 2, 3, 99, 98, 20, 1, 2, 3, 77, 76, 10, 1, 2, 3], 2),
+            vec![99, 98]
+        );
     }
 
     /// Prompt-lookup speculation is lossless: greedy output equals plain decoding, and on text
