@@ -1267,13 +1267,17 @@ fn vk_attention_prefill_matches_batch() {
         s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((s >> 40) as f32 / (1u64 << 24) as f32) - 0.5
     };
-    // (n_heads, n_kv_heads, head_dim, pos0, n_tok, sliding_window)
-    for &(nh, nkv, hd, pos0, ntok, sw) in &[
-        (16u32, 4u32, 128u32, 37u32, 75u32, 0u32),
-        (8, 8, 64, 0, 40, 0),
-        (16, 2, 256, 300, 50, 0),
-        (12, 4, 128, 500, 70, 64),
-        (24, 4, 256, 100, 70, 0),
+    // (n_heads, n_kv_heads, head_dim, pos0, n_tok, sliding_window, softcap)
+    for &(nh, nkv, hd, pos0, ntok, sw, softcap) in &[
+        (16u32, 4u32, 128u32, 37u32, 75u32, 0u32, 0.0f32),
+        (8, 8, 64, 0, 40, 0, 0.0),
+        (16, 2, 256, 300, 50, 0, 0.0),
+        (12, 4, 128, 500, 70, 64, 0.0),
+        (24, 4, 256, 100, 70, 0, 0.0),
+        // Gemma 2 soft-capped attention (hd 256 global & local sliding-window, plus hd 128)
+        (8, 4, 256, 120, 65, 0, 50.0),
+        (16, 8, 256, 500, 70, 128, 50.0),
+        (16, 4, 128, 37, 75, 0, 50.0),
     ] {
         let n_ctx = (pos0 + ntok) as usize;
         let n_pages = n_ctx.div_ceil(16);
@@ -1297,6 +1301,7 @@ fn vk_attention_prefill_matches_batch() {
         let bo1 = c.create_device_buffer((qv.len() * 4) as u64).unwrap();
         let bo2 = c.create_device_buffer((qv.len() * 4) as u64).unwrap();
         let mut rec = c.begin();
+        rec.set_attn_softcap(softcap);
         rec.kv_write_batch(&bk, 0, &bv, 0, &bkv, 0, &bpt, 0, 0, kv_dim as u32, hd, n_ctx as u32);
         rec.barrier();
         rec.attention_prefill(&bq, 0, &bkv, 0, &bpt, 0, &bo1, 0, nh, nkv, hd, pos0, sw, ntok);
@@ -1309,7 +1314,7 @@ fn vk_attention_prefill_matches_batch() {
         let maxerr = o1.iter().zip(&o2).fold(0f32, |a, (x, y)| a.max((x - y).abs()));
         assert!(
             maxerr < 2e-3,
-            "attention_prefill mismatch nh={nh} nkv={nkv} hd={hd} pos0={pos0} ntok={ntok} sw={sw}: max err {maxerr}"
+            "attention_prefill mismatch nh={nh} nkv={nkv} hd={hd} pos0={pos0} ntok={ntok} sw={sw} softcap={softcap}: max err {maxerr}"
         );
     }
 }

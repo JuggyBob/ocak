@@ -804,7 +804,6 @@ impl<'a> Recorder<'a> {
     pub fn prefill_flash_wide(&self, n_heads: u32, n_kv_heads: u32, head_dim: u32) -> bool {
         let group = n_heads / n_kv_heads.max(1);
         attn_prefill_512_enabled()
-            && self.attn_softcap <= 0.0
             && head_dim > 256
             && head_dim <= 512
             && head_dim.is_multiple_of(2)
@@ -832,26 +831,6 @@ impl<'a> Recorder<'a> {
         sliding_window: u32,
         batch: u32,
     ) {
-        if self.attn_softcap > 0.0 {
-            // The flash-style prefill kernel has no soft-cap variant.
-            self.attention_batch(
-                q,
-                q_off,
-                kv,
-                layer_kv_off,
-                page_table,
-                pt_off,
-                out,
-                out_off,
-                n_heads,
-                n_kv_heads,
-                head_dim,
-                pos,
-                sliding_window,
-                batch,
-            );
-            return;
-        }
         let group = n_heads / n_kv_heads.max(1);
         // Query rows per workgroup: 64, or 32 for the 512-wide build.
         let rows = if head_dim > 256 { 32 } else { 64 };
@@ -920,6 +899,7 @@ impl<'a> Recorder<'a> {
             sliding_window,
             batch,
             self.attn_vis_end,
+            self.attn_softcap.to_bits(),
         ];
         self.dispatch_raw(
             pipe,

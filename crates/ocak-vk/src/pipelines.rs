@@ -782,19 +782,19 @@ impl Pipelines {
             } else {
                 None
             },
-            attention_prefill_128: bp(kv_spv!("attention_prefill_128"), "attention_prefill_128", 4, 44)?,
+            attention_prefill_128: bp(kv_spv!("attention_prefill_128"), "attention_prefill_128", 4, 48)?,
             attention_prefill_128_f2: if has_mixed_dot {
-                Some(bp(kv_spv!("attention_prefill_128_f2"), "attention_prefill_128_f2", 4, 44)?)
+                Some(bp(kv_spv!("attention_prefill_128_f2"), "attention_prefill_128_f2", 4, 48)?)
             } else {
                 None
             },
             attention_prefill_256_f2: if has_mixed_dot {
-                Some(bp(kv_spv!("attention_prefill_256_f2"), "attention_prefill_256_f2", 4, 44)?)
+                Some(bp(kv_spv!("attention_prefill_256_f2"), "attention_prefill_256_f2", 4, 48)?)
             } else {
                 None
             },
-            attention_prefill_256: bp(kv_spv!("attention_prefill_256"), "attention_prefill_256", 4, 44)?,
-            attention_prefill_512: bp(kv_spv!("attention_prefill_512"), "attention_prefill_512", 4, 44)?,
+            attention_prefill_256: bp(kv_spv!("attention_prefill_256"), "attention_prefill_256", 4, 48)?,
+            attention_prefill_512: bp(kv_spv!("attention_prefill_512"), "attention_prefill_512", 4, 48)?,
             argmax: bp(include_bytes!(concat!(env!("OUT_DIR"), "/argmax.spv")), "argmax", 3, 24)?,
             sum_splits: bp(include_bytes!(concat!(env!("OUT_DIR"), "/sum_splits.spv")), "sum_splits", 2, 16)?,
             quant_q8: bp(include_bytes!(concat!(env!("OUT_DIR"), "/quant_q8.spv")), "quant_q8", 3, 16)?,

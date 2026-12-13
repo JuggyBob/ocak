@@ -54,6 +54,8 @@ layout(push_constant) uniform PC {
     // Keys at positions < vis_end are visible to every query, also ahead of it (the tokens of one image
     // attend to each other in both directions: Gemma 3 / Gemma 4); 0 = plain causal.
     uint vis_end;
+    // Attention logit soft-cap (Gemma 2: 50.0); 0.0 = disabled.
+    float softcap;
 } pc;
 
 shared uint qs[R * HS];
@@ -236,6 +238,13 @@ void main() {
                 sb[j] += dot(qb, kv2);
             }
 #endif
+        }
+        if (pc.softcap > 0.0) {
+            float inv_cap = 1.0 / pc.softcap;
+            for (uint j = 0u; j < KP2; j++) {
+                sa[j] = pc.softcap * tanh(sa[j] * inv_cap);
+                sb[j] = pc.softcap * tanh(sb[j] * inv_cap);
+            }
         }
         float tma = -1e30, tmb = -1e30;
         for (uint j = 0u; j < KP2; j++) {
