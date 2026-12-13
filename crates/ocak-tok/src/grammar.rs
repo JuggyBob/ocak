@@ -609,28 +609,59 @@ impl JsonGrammar {
         }
         let (data, offs) = tok.token_bytes_table();
         let n_tab = n.min(offs.len().saturating_sub(1));
-        for i in 0..n_tab {
-            let ok = {
+        if plain_string {
+            // Inside a plain string (no pending escape / hex / UTF-8 continuation), any valid UTF-8
+            // token without control chars (< 0x20), '"' or '\\' is accepted and leaves the state
+            // unchanged — avoiding per-byte state-machine stepping on ~120k+ non-ASCII BPE tokens.
+            for i in 0..n_tab {
                 let full = &data[offs[i] as usize..offs[i + 1] as usize];
-                let lead = full.iter().take_while(|&&b| ws_noop[b as usize]).count();
-                let bytes = &full[lead..];
-                if full.is_empty() {
+                let ok = if full.is_empty() || !first_ok[full[0] as usize] {
                     false
-                } else if bytes.is_empty() {
-                    true // whitespace only, all no-ops here
-                } else if !first_ok[bytes[0] as usize] {
-                    false
-                } else if plain_string && bytes.iter().all(|&b| (0x20..0x80).contains(&b) && b != b'"' && b != b'\\') {
-                    true
                 } else {
-                    // One reset of a scratch copy per token (no allocation); `step` mutates it in
-                    // place (a rejected token's state is dropped, so no per-byte rollback).
-                    reset(&mut g);
-                    bytes.iter().all(|&b| g.step(b))
+                    let mut simple = true;
+                    let mut non_ascii = false;
+                    for &b in full {
+                        if b < 0x20 || b == b'"' || b == b'\\' {
+                            simple = false;
+                            break;
+                        }
+                        if b >= 0x80 {
+                            non_ascii = true;
+                        }
+                    }
+                    if simple && (!non_ascii || std::str::from_utf8(full).is_ok()) {
+                        true
+                    } else {
+                        reset(&mut g);
+                        full.iter().all(|&b| g.step(b))
+                    }
+                };
+                if ok {
+                    bits[i >> 6] |= 1u64 << (i & 63);
                 }
-            };
-            if ok {
-                bits[i >> 6] |= 1u64 << (i & 63);
+            }
+        } else {
+            for i in 0..n_tab {
+                let ok = {
+                    let full = &data[offs[i] as usize..offs[i + 1] as usize];
+                    let lead = full.iter().take_while(|&&b| ws_noop[b as usize]).count();
+                    let bytes = &full[lead..];
+                    if full.is_empty() {
+                        false
+                    } else if bytes.is_empty() {
+                        true // whitespace only, all no-ops here
+                    } else if !first_ok[bytes[0] as usize] {
+                        false
+                    } else {
+                        // One reset of a scratch copy per token (no allocation); `step` mutates it in
+                        // place (a rejected token's state is dropped, so no per-byte rollback).
+                        reset(&mut g);
+                        bytes.iter().all(|&b| g.step(b))
+                    }
+                };
+                if ok {
+                    bits[i >> 6] |= 1u64 << (i & 63);
+                }
             }
         }
         // End-of-generation tokens: allowed exactly when the document is complete (set once here
