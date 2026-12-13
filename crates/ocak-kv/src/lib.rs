@@ -403,13 +403,25 @@ impl CompressedKvStore {
     pub fn compress_f32(src: &[f32]) -> Vec<u8> {
         let mut out = Vec::with_capacity((src.len() / 32) * 36);
         for blk in src.chunks_exact(32) {
-            let amax = blk.iter().fold(0f32, |a, v| a.max(v.abs()));
+            let (mut m0, mut m1, mut m2, mut m3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for chunk in blk.chunks_exact(4) {
+                m0 = m0.max(chunk[0].abs());
+                m1 = m1.max(chunk[1].abs());
+                m2 = m2.max(chunk[2].abs());
+                m3 = m3.max(chunk[3].abs());
+            }
+            let amax = m0.max(m1).max(m2.max(m3));
             let d = amax / 127.0;
             let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
-            out.extend_from_slice(&d.to_le_bytes());
-            for &v in blk {
-                out.push((v * inv).round().clamp(-127.0, 127.0) as i8 as u8);
+            let mut q = [0u8; 36];
+            q[..4].copy_from_slice(&d.to_le_bytes());
+            for i in 0..32 {
+                let x = (blk[i] * inv).clamp(-127.0, 127.0);
+                // Exact half-away-from-zero rounding in [-127, 127] without libm `roundf` calls.
+                let r = if x >= 0.0 { x + 0.5 } else { x - 0.5 };
+                q[4 + i] = r as i8 as u8;
             }
+            out.extend_from_slice(&q);
         }
         out
     }
@@ -486,12 +498,15 @@ impl CompressedKvStore {
             .min_by_key(|(k, e)| (e.tick, std::cmp::Reverse(k.len())))
             .map(|(k, _)| k.clone());
         let Some(victim) = victim else { return false };
-        let doomed: Vec<Vec<u32>> = self.pages.keys().filter(|k| k.starts_with(&victim)).cloned().collect();
-        for k in doomed {
-            if let Some(e) = self.pages.remove(&k) {
-                self.used_bytes -= entry_bytes(&k, &e.comp);
+        let used = &mut self.used_bytes;
+        self.pages.retain(|k, e| {
+            if k.starts_with(&victim) {
+                *used -= entry_bytes(k, &e.comp);
+                false
+            } else {
+                true
             }
-        }
+        });
         true
     }
 
@@ -867,5 +882,20 @@ mod tests {
         let m7 = p.match_prefix(&prefixes[7]);
         assert_eq!(m7.matched_tokens, PAGE_TOKENS);
         p.release(&m7.pages);
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn compress_f32_speed() {
+        let src: Vec<f32> = (0..4_194_304).map(|i| ((i as f32) * 0.13).sin() * 2.5).collect();
+        let t0 = std::time::Instant::now();
+        let mut bytes = 0usize;
+        for _ in 0..10 {
+            let c = CompressedKvStore::compress_f32(&src);
+            bytes = bytes.wrapping_add(c.len());
+            std::hint::black_box(c);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3 / 10.0;
+        eprintln!("compress_f32 (16 MiB): {:.3} ms ({:.1} GB/s), bytes={bytes}", ms, 16.0 / ms);
     }
 }
