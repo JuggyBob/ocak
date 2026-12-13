@@ -1493,18 +1493,38 @@ impl Executor for VkExec {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(self.prefill_chunk)
             .clamp(1, self.prefill_max);
+        let orig_tail = self.hidden_tail;
+        let keep_from = match orig_tail {
+            Some(t) => tokens.len().saturating_sub(t.max(1)),
+            None => 0,
+        };
         let mut hiddens = Vec::with_capacity(tokens.len());
         let mut offset = 0usize;
         while offset < tokens.len() {
             let chunk = &tokens[offset..(offset + chunk_max).min(tokens.len())];
-            let is_last_chunk = offset + chunk.len() == tokens.len();
+            let chunk_end = offset + chunk.len();
+            let is_last_chunk = chunk_end == tokens.len();
             let chunk_out = Out {
                 logits: is_last_chunk && out.logits,
                 hidden: is_last_chunk && out.hidden,
             };
-            self.forward_batch_chunk(chunk, pos0 + offset, chunk_out, Some(&mut hiddens))?;
-            offset += chunk.len();
+            let step = if chunk_end <= keep_from {
+                // Chunk lies completely before the requested tail: skip last-layer FFN, rms_norm_batch,
+                // GPU->host hidden download, and host row allocations.
+                self.forward_batch_chunk(chunk, pos0 + offset, chunk_out, None).map(|()| {
+                    hiddens.resize_with(hiddens.len() + chunk.len(), Vec::new);
+                })
+            } else {
+                self.hidden_tail = orig_tail.map(|_| chunk.len() - keep_from.saturating_sub(offset));
+                self.forward_batch_chunk(chunk, pos0 + offset, chunk_out, Some(&mut hiddens))
+            };
+            if let Err(e) = step {
+                self.hidden_tail = orig_tail;
+                return Err(e);
+            }
+            offset = chunk_end;
         }
+        self.hidden_tail = orig_tail;
         Ok(hiddens)
     }
 
@@ -3846,8 +3866,8 @@ impl VkExec {
             self.ctx
                 .download(&self.xn, (first * c.n_embd) as u64, bytemuck::cast_slice_mut(&mut batch_h))
                 .map_err(|e| EngineError::Backend(e.to_string()))?;
-            for _ in 0..first {
-                h_out.push(vec![0f32; c.n_embd]);
+            if first > 0 {
+                h_out.resize_with(h_out.len() + first, Vec::new);
             }
             for b in 0..rows {
                 h_out.push(batch_h[b * c.n_embd..(b + 1) * c.n_embd].to_vec());
