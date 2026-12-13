@@ -322,12 +322,31 @@ fn zeros(ctx: &Arc<VkContext>, n: usize) -> Result<Buffer, EngineError> {
     upload_f32(ctx, &vec![0f32; n.max(4)])
 }
 
+fn zeros_gtt(ctx: &Arc<VkContext>, n: usize) -> Result<Buffer, EngineError> {
+    let data = vec![0f32; n.max(4)];
+    ctx.create_gtt_buffer_from_slice(bytemuck::cast_slice(&data)).map_err(be)
+}
+
+fn zeros_idx_raw(ctx: &Arc<VkContext>, n: usize) -> Result<Buffer, EngineError> {
+    if crate::qwen4_exec::qwen4_raw_in_gtt() {
+        zeros_gtt(ctx, n)
+    } else {
+        zeros(ctx, n)
+    }
+}
+
 /// Replaces `buf` with a `new_bytes` one (zeroed when `zero`); growing copies the old contents over.
-fn regrow(ctx: &Arc<VkContext>, buf: &mut Buffer, new_bytes: u64, zero: bool) -> Result<(), EngineError> {
+fn regrow_in(ctx: &Arc<VkContext>, buf: &mut Buffer, new_bytes: u64, zero: bool, in_gtt: bool) -> Result<(), EngineError> {
     if new_bytes == buf.size() {
         return Ok(());
     }
-    let nb = if zero {
+    let nb = if in_gtt {
+        if zero {
+            zeros_gtt(ctx, (new_bytes / 4) as usize)?
+        } else {
+            ctx.create_gtt_buffer(new_bytes).map_err(be)?
+        }
+    } else if zero {
         zeros(ctx, (new_bytes / 4) as usize)?
     } else {
         ctx.create_device_buffer(new_bytes).map_err(be)?
@@ -340,6 +359,10 @@ fn regrow(ctx: &Arc<VkContext>, buf: &mut Buffer, new_bytes: u64, zero: bool) ->
     }
     *buf = nb;
     Ok(())
+}
+
+fn regrow(ctx: &Arc<VkContext>, buf: &mut Buffer, new_bytes: u64, zero: bool) -> Result<(), EngineError> {
+    regrow_in(ctx, buf, new_bytes, zero, false)
 }
 
 fn upload_hc(ctx: &Arc<VkContext>, g: &GgufFile, hc: &Hc) -> Result<GHc, EngineError> {
@@ -627,10 +650,25 @@ impl Qwen4VkExec {
         let vram_budget = budget_for(cap);
         let gtt_budget = env_mb("OCAK_QWEN4_GTT_EXPERTS_MB").unwrap_or_else(|| match (&plan, &tel) {
             (Some(p), Some(t)) if t.is_apu() => {
-                let ctx = (cap as u64 / 16 + 1) * p.page_bytes;
+                let raw_extra = if crate::qwen4_exec::qwen4_raw_in_gtt() {
+                    p.raw_page_bytes
+                } else {
+                    0
+                };
+                let ctx = (cap as u64 / 16 + 1) * (p.page_bytes + raw_extra);
                 t.effective_free_bytes().saturating_sub(
                     (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + ctx + mtp_vram + mtp_gtt,
                 )
+            }
+            (Some(p), Some(t)) if t.gtt_total_bytes > 0 => {
+                let raw_gtt = if crate::qwen4_exec::qwen4_raw_in_gtt() {
+                    (cap as u64 / 16 + 1) * p.raw_page_bytes
+                } else {
+                    0
+                };
+                t.gtt_total_bytes
+                    .saturating_sub(t.gtt_used_bytes)
+                    .saturating_sub((512 << 20) + mtp_gtt + raw_gtt)
             }
             (_, Some(t)) if t.gtt_total_bytes > 0 => t
                 .gtt_total_bytes
@@ -711,7 +749,7 @@ impl Qwen4VkExec {
                             k_proj: upload_mat(&ctx, &g, &w.k_proj)?,
                             q_norm: upload_f32(&ctx, &w.q_norm)?,
                             k_norm: upload_f32(&ctx, &w.k_norm)?,
-                            raw: zeros(&ctx, (cap + PB) * idx_dim)?,
+                            raw: zeros_idx_raw(&ctx, (cap + PB) * idx_dim)?,
                             pooled: zeros(&ctx, (cap / idx_kpool.max(1) + 8) * idx_dim)?,
                         }),
                         None => None,
@@ -1047,7 +1085,7 @@ impl Qwen4VkExec {
             if let GMixer::Full { kv, idx, .. } = m {
                 regrow(&ctx, kv, new_pages * page_bytes, false)?;
                 if let Some(ix) = idx {
-                    regrow(&ctx, &mut ix.raw, raw_bytes, true)?;
+                    regrow_in(&ctx, &mut ix.raw, raw_bytes, true, crate::qwen4_exec::qwen4_raw_in_gtt())?;
                     regrow(&ctx, &mut ix.pooled, pooled_bytes, true)?;
                 }
             }
@@ -1193,7 +1231,7 @@ impl Qwen4VkExec {
                     k_proj: upload_mat(&ctx, mg, &w.k_proj)?,
                     q_norm: upload_f32(&ctx, &w.q_norm)?,
                     k_norm: upload_f32(&ctx, &w.k_norm)?,
-                    raw: zeros(&ctx, (mtp_cap + PB) * idx_dim)?,
+                    raw: zeros_idx_raw(&ctx, (mtp_cap + PB) * idx_dim)?,
                     pooled: zeros(&ctx, (mtp_cap / idx_kpool.max(1) + 8) * idx_dim)?,
                 }),
                 None => None,
@@ -1411,7 +1449,7 @@ impl Qwen4VkExec {
             if let GMixer::Full { kv, idx, .. } = &mut m.layer.mixer {
                 regrow(&ctx, kv, new_pages * page_bytes, false)?;
                 if let Some(ix) = idx {
-                    regrow(&ctx, &mut ix.raw, raw_bytes, true)?;
+                    regrow_in(&ctx, &mut ix.raw, raw_bytes, true, crate::qwen4_exec::qwen4_raw_in_gtt())?;
                     regrow(&ctx, &mut ix.pooled, pooled_bytes, true)?;
                 }
             }
