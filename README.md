@@ -81,6 +81,20 @@ Smaller Qwen4 quantizations are faster on a 12 GB card (Unsloth's UD-IQ4_XS deco
 
 ## Quickstart
 
+### Prebuilt binaries
+
+Download the latest `x86_64` archive for Linux (`.tar.gz`) or Windows (`.zip`) from
+[GitHub Releases](https://github.com/Mechres/ocak/releases) (`SHA256SUMS.txt` is attached to each
+release). Running the prebuilt binaries only requires a Vulkan 1.3 driver (or `--backend cpu`); no
+Rust toolchain or shader compiler is needed.
+
+```bash
+tar -xzf ocak-*-x86_64-linux.tar.gz
+./ocak hw
+```
+
+### Build from source
+
 Requirements: Rust (stable), a Vulkan 1.3 driver, and `glslc` or `glslangValidator` (see
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for details and the optional HIP backend).
 
@@ -88,23 +102,29 @@ Requirements: Rust (stable), a Vulkan 1.3 driver, and `glslc` or `glslangValidat
 git clone https://github.com/Mechres/ocak.git
 cd ocak
 cargo build --release
+```
 
+The binaries are written to `./target/release/ocak` and `./target/release/ocakd`.
+
+### First steps
+
+```bash
 # Get a model from Hugging Face into ~/models (owner/repo[:QUANT], default Q4_K_M)
-./target/release/ocak pull unsloth/Qwen3-4B-GGUF
+./ocak pull unsloth/Qwen3-4B-GGUF
 
 # Chat in the terminal (starts a private ocakd if none is running)
-./target/release/ocak chat Qwen3-4B
+./ocak chat Qwen3-4B
 
 # What does Ocak see?
-./target/release/ocak hw
-./target/release/ocak inspect --models-dir ~/models
+./ocak hw
+./ocak inspect --models-dir ~/models
 
 # Generate from the command line (raw prompt, no chat template applied)
-./target/release/ocak run --model ~/models/Qwen3.5-4B-Q4_K_M.gguf \
+./ocak run --model ~/models/Qwen3.5-4B-Q4_K_M.gguf \
   --prompt "The three laws of thermodynamics are" --max-tokens 96
 
 # Start the server
-./target/release/ocakd --models-dir ~/models --port 8090
+./ocakd --models-dir ~/models --port 8090
 ```
 
 Then point any OpenAI-compatible client at `http://127.0.0.1:8090/v1`, open the dashboard at
