@@ -114,6 +114,9 @@ const MTP_WARM_ROWS: usize = 256;
 /// token embedding with the main model's 4-stream residual, and its head mixer. Its routed experts live in host memory.
 struct GMtp {
     layer: GLayer,
+    /// Independent token capacity for the MTP drafter's own KV/indexer buffers (starts at `MTP_CAP0`,
+    /// grows only if a single response generates past it, instead of scaling with prompt context).
+    cap: usize,
     eh: GMat,
     enorm: Buffer,
     hnorm: Buffer,
@@ -374,7 +377,11 @@ fn find_mtp_file(g: &GgufFile) -> Option<std::path::PathBuf> {
 }
 
 /// VRAM per cached token of the MTP head: its KV (2 KB) and indexer keys (128 floats).
+/// MTP head KV + indexer bytes per token (~2.5 KB).
 const MTP_KV_PER_TOK: u64 = 2048 + 128 * 4;
+/// Initial MTP drafter KV/indexer token capacity (4k tokens = ~10 MiB; `mtp_pos` resets to 0 on every
+/// request and only tracks <= 255 warmup rows + generated tokens, never the full prompt context).
+const MTP_CAP0: usize = 4096;
 
 /// Where a layer's routed experts live.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -587,11 +594,12 @@ impl Qwen4VkExec {
                 .min(max_ctx)
         };
         let n_pages = cap.div_ceil(16) + 1;
+        let mtp_cap0 = MTP_CAP0.min(max_ctx.max(256));
         let (mtp_base_vram, mtp_gtt) = mtp_file.as_ref().map_or((0, 0), |m| mtp_memory(m, 0));
-        let mtp_per_tok = if mtp_file.is_some() { MTP_KV_PER_TOK } else { 0 };
-        let mtp_vram = mtp_base_vram + cap as u64 * mtp_per_tok;
+        let mtp_kv_fixed = if mtp_file.is_some() { mtp_cap0 as u64 * MTP_KV_PER_TOK } else { 0 };
+        let mtp_vram = mtp_base_vram + mtp_kv_fixed;
         // VRAM left for routed experts when the caches hold `cap` tokens: free VRAM at load minus the dense weights,
-        // scratch, one staging layer, the KV/indexer caches for `cap` and a margin.
+        // scratch, one staging layer, the KV/indexer caches for `cap`, the MTP head's fixed-window caches and a margin.
         let vk_vram = ctx.vram_bytes();
         let budget_for: Box<dyn Fn(usize) -> u64 + Send + Sync> = match env_mb("OCAK_QWEN4_VRAM_EXPERTS_MB") {
             Some(v) => Box::new(move |_| v),
@@ -601,17 +609,17 @@ impl Qwen4VkExec {
                 (_, Some(t)) if t.is_apu() => Box::new(|_| 0),
                 (Some(p), Some(t)) => {
                     let free = t.vram_total_bytes.saturating_sub(t.vram_used_bytes);
-                    let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_base_vram;
+                    let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_vram;
                     let page = p.page_bytes;
-                    Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page + c as u64 * mtp_per_tok))
+                    Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page))
                 }
                 // Non-Linux / non-amdgpu (e.g. Windows or NVIDIA/Intel Vulkan): sysfs telemetry is unavailable,
                 // so size the budget from Vulkan's DEVICE_LOCAL heap minus a 1.5 GiB OS/desktop reserve.
                 (Some(p), None) if vk_vram > 0 => {
                     let free = vk_vram.saturating_sub(1536 << 20);
-                    let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_base_vram;
+                    let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_vram;
                     let page = p.page_bytes;
-                    Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page + c as u64 * mtp_per_tok))
+                    Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page))
                 }
                 _ => Box::new(|_| 6500 << 20),
             },
@@ -1008,8 +1016,7 @@ impl Qwen4VkExec {
                 .filter(|t| t.vram_total_bytes > 0),
         ) {
             let delta_pages = (new_cap.div_ceil(16) - old_cap.div_ceil(16)) as u64;
-            let mtp = if self.mtp.is_some() { MTP_KV_PER_TOK } else { 0 };
-            let delta = delta_pages * p.page_bytes + (new_cap - old_cap) as u64 * (mtp + 12);
+            let delta = delta_pages * p.page_bytes + (new_cap - old_cap) as u64 * 12;
             let freed = self.replan_gain((self.gs.budget)(new_cap));
             let free = t.vram_total_bytes.saturating_sub(t.vram_used_bytes) + freed;
             if free < delta + (96 << 20) {
@@ -1048,9 +1055,6 @@ impl Qwen4VkExec {
         };
         for l in &mut self.layers {
             regrow_mixer(&mut l.mixer)?;
-        }
-        if let Some(m) = &mut self.mtp {
-            regrow_mixer(&mut m.layer.mixer)?;
         }
         regrow(&ctx, &mut self.b.pos3_all, ((new_cap + PB) * 12) as u64, true)?;
         self.b.idx_score = zeros(&ctx, PB * (new_cap / kpool + 8))?;
@@ -1159,7 +1163,8 @@ impl Qwen4VkExec {
         let ctx = Arc::clone(&self.ctx);
         let (n, hc, _, n_kv, hd, _) = self.cpu.dims();
         let (_, idx_dim, _, idx_kpool) = self.cpu.idx_params();
-        let n_pages = self.cap.div_ceil(16) + 1;
+        let mtp_cap = MTP_CAP0.min(self.max_ctx.max(256));
+        let n_pages = mtp_cap.div_ceil(16) + 1;
         let page_words = ocak_vk::kv_page_words(n_kv, hd);
         let l = &w.layer;
         let Mixer::Full {
@@ -1188,8 +1193,8 @@ impl Qwen4VkExec {
                     k_proj: upload_mat(&ctx, mg, &w.k_proj)?,
                     q_norm: upload_f32(&ctx, &w.q_norm)?,
                     k_norm: upload_f32(&ctx, &w.k_norm)?,
-                    raw: zeros(&ctx, (self.cap + PB) * idx_dim)?,
-                    pooled: zeros(&ctx, (self.cap / idx_kpool.max(1) + 8) * idx_dim)?,
+                    raw: zeros(&ctx, (mtp_cap + PB) * idx_dim)?,
+                    pooled: zeros(&ctx, (mtp_cap / idx_kpool.max(1) + 8) * idx_dim)?,
                 }),
                 None => None,
             },
@@ -1245,6 +1250,7 @@ impl Qwen4VkExec {
         };
         self.mtp = Some(GMtp {
             layer,
+            cap: mtp_cap,
             eh: upload_mat(&ctx, mg, &w.eh_proj)?,
             enorm: upload_f32(&ctx, &w.enorm)?,
             hnorm: upload_f32(&ctx, &w.hnorm)?,
@@ -1377,12 +1383,49 @@ impl Qwen4VkExec {
         self.rec_full_kv_only(rec, l, pos0, bt, rope0);
     }
 
+    /// Ensures the MTP drafter's own KV/indexer buffers can hold `need` tokens (independent of main `self.cap`).
+    fn ensure_mtp_cap(&mut self, need: usize) -> Result<(), EngineError> {
+        let Some(cur_cap) = self.mtp.as_ref().map(|m| m.cap) else {
+            return Ok(());
+        };
+        if need <= cur_cap {
+            return Ok(());
+        }
+        let mut new_cap = cur_cap.max(256);
+        while new_cap < need {
+            new_cap = new_cap.saturating_mul(2);
+        }
+        let new_cap = new_cap.min(self.max_ctx.max(need));
+        if new_cap > self.cap {
+            self.ensure_cap(new_cap)?;
+        }
+        let ctx = Arc::clone(&self.ctx);
+        let (_, _, _, n_kv, hd, _) = self.cpu.dims();
+        let (_, idx_dim, _, kpool) = self.cpu.idx_params();
+        let kpool = kpool.max(1);
+        let page_bytes = ocak_vk::kv_page_words(n_kv, hd) as u64 * 4;
+        let new_pages = (new_cap.div_ceil(16) + 1) as u64;
+        let raw_bytes = ((new_cap + PB) * idx_dim * 4) as u64;
+        let pooled_bytes = ((new_cap / kpool + 8) * idx_dim * 4) as u64;
+        if let Some(m) = &mut self.mtp {
+            if let GMixer::Full { kv, idx, .. } = &mut m.layer.mixer {
+                regrow(&ctx, kv, new_pages * page_bytes, false)?;
+                if let Some(ix) = idx {
+                    regrow(&ctx, &mut ix.raw, raw_bytes, true)?;
+                    regrow(&ctx, &mut ix.pooled, pooled_bytes, true)?;
+                }
+            }
+            m.cap = new_cap;
+        }
+        Ok(())
+    }
+
     /// One MTP draft: greedy next-token prediction for the pair (`h`, `token`) at drafter slot `pos`. `h` is the main
     /// model's 4-stream residual, or None to chain from the previous draft's output. Any deferred 1-row gap-fill warms
     /// from `mtp_warm_rows` are folded into this submit (KV/indexer only) so they pay no extra fence wait or FFN work.
     fn mtp_draft_step(&mut self, h: Option<&[f32]>, token: u32, pos: usize) -> Result<u32, EngineError> {
         let max_pos = self.pending_mtp_warm.iter().map(|w| w.2).fold(pos, usize::max);
-        self.ensure_cap(max_pos + 8)?;
+        self.ensure_mtp_cap(max_pos + 8)?;
         let ctx = Arc::clone(&self.ctx);
         let pending = std::mem::take(&mut self.pending_mtp_warm);
         let pending_embs: Vec<Vec<f32>> = pending.iter().map(|w| self.cpu.embed_row(w.1)).collect();
@@ -1430,12 +1473,12 @@ impl Qwen4VkExec {
             if hs[0].len() != hw {
                 return Ok(0);
             }
-            self.ensure_cap(pos0 + 8)?;
+            self.ensure_mtp_cap(pos0 + 8)?;
             self.pending_mtp_warm.push((hs[0].clone(), tokens[0], pos0));
             return Ok(1);
         }
         self.pending_mtp_warm.clear();
-        self.ensure_cap(pos0 + MTP_WARM_ROWS + 8)?;
+        self.ensure_mtp_cap(pos0 + MTP_WARM_ROWS + 8)?;
         let ctx = Arc::clone(&self.ctx);
         let m = self.mtp.as_ref().ok_or_else(|| EngineError::Unsupported("no MTP head".into()))?;
         let mut h_all = Vec::with_capacity(cnt * hw);
