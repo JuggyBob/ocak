@@ -592,6 +592,7 @@ impl Qwen4VkExec {
         let mtp_vram = mtp_base_vram + cap as u64 * mtp_per_tok;
         // VRAM left for routed experts when the caches hold `cap` tokens: free VRAM at load minus the dense weights,
         // scratch, one staging layer, the KV/indexer caches for `cap` and a margin.
+        let vk_vram = ctx.vram_bytes();
         let budget_for: Box<dyn Fn(usize) -> u64 + Send + Sync> = match env_mb("OCAK_QWEN4_VRAM_EXPERTS_MB") {
             Some(v) => Box::new(move |_| v),
             None => match (&plan, &tel) {
@@ -600,6 +601,14 @@ impl Qwen4VkExec {
                 (_, Some(t)) if t.is_apu() => Box::new(|_| 0),
                 (Some(p), Some(t)) => {
                     let free = t.vram_total_bytes.saturating_sub(t.vram_used_bytes);
+                    let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_base_vram;
+                    let page = p.page_bytes;
+                    Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page + c as u64 * mtp_per_tok))
+                }
+                // Non-Linux / non-amdgpu (e.g. Windows or NVIDIA/Intel Vulkan): sysfs telemetry is unavailable,
+                // so size the budget from Vulkan's DEVICE_LOCAL heap minus a 1.5 GiB OS/desktop reserve.
+                (Some(p), None) if vk_vram > 0 => {
+                    let free = vk_vram.saturating_sub(1536 << 20);
                     let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_base_vram;
                     let page = p.page_bytes;
                     Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page + c as u64 * mtp_per_tok))

@@ -55,6 +55,21 @@ enum Cmd {
         backend: String,
         #[arg(long, default_value_t = 0.0)]
         temp: f32,
+        /// Top-k sampling limit (0 disables top-k)
+        #[arg(long, default_value_t = 40)]
+        top_k: usize,
+        /// Nucleus (top-p) sampling threshold
+        #[arg(long, default_value_t = 0.95)]
+        top_p: f32,
+        /// Min-p sampling threshold (0 disables min-p)
+        #[arg(long, default_value_t = 0.0)]
+        min_p: f32,
+        /// Repetition penalty (1.0 disables)
+        #[arg(long, default_value_t = 1.0)]
+        repeat_penalty: f32,
+        /// Random seed (0 = random per run)
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
         /// Context window in tokens (KV cache is sized to fit it)
         #[arg(long, default_value_t = 2048)]
         max_ctx: usize,
@@ -297,6 +312,11 @@ async fn async_main() -> Result<()> {
             max_tokens,
             backend,
             temp,
+            top_k,
+            top_p,
+            min_p,
+            repeat_penalty,
+            seed,
             max_ctx,
         } => {
             let bk = match backend.as_str() {
@@ -326,6 +346,11 @@ async fn async_main() -> Result<()> {
                 max_tokens,
                 sampler: SamplerParams {
                     temperature: temp,
+                    top_k,
+                    top_p,
+                    min_p,
+                    repeat_penalty,
+                    seed,
                     ..Default::default()
                 },
                 stop: Vec::new(),
