@@ -13,6 +13,11 @@ Mixture-of-Experts models larger than the card's VRAM.
 
 ## Highlights
 
+- **Qwen4-35B-A3B on a 12 GB GPU.** Runs the 30–33 GiB MoE model out of the box with zero manual
+  layer tuning: **~78–84 tok/s decode** (`UD-IQ4_XS`, lossless native MTP), **582 tok/s prefill**,
+  and up to **531k tokens of Q8 KV context** on an RX 6700 XT 12 GB (automatic VRAM expert
+  budgeting, VRAM expert caches, GPU PLE, raw indexer keys in GTT, image input, prefix reuse) —
+  and **880–960 tok/s prefill** on an RX 7600 XT 16 GB (Windows 11).
 - **Own GPU kernels.** 100+ GLSL compute shaders (int8 dot-product matmuls, flash attention,
   split-K decode attention, fused norms, MoE dispatch) driven through raw Vulkan (`ash`). One
   GPU submit per generated token.
@@ -64,13 +69,16 @@ RX 6700 XT, Vulkan backend, `ocak bench --prompt-tokens 512 --decode-tokens 64` 
 
 | Model | Size | Prefill (tok/s) | Decode (tok/s) |
 | :--- | ---: | ---: | ---: |
-| LFM3-1.7B Q6_K | 1.5 GB | 4646 | 191 |
-| MiniCPM5-2B Q4_K_M | 1.5 GB | 3268 | 180 |
-| Qwen3.5-4B Q4_K_M | 2.6 GB | 2066 | 128 |
-| Ornith-1.5-9B Q4_K_M (with MTP) | 5.4 GB | 1075 | 120 |
-| Qwen3.8-27B UD-IQ2_S | 7.8 GB | 311 | 42 |
-| Xing4.0-29B-A4B IQ3_XXS (MoE) | 10.8 GB | 963 | 49 |
-| Qwen4-35B-A3B Q4_K_M (MoE, experts in host memory) | 33.5 GB | 567 | 76 |
+| **Qwen4-35B-A3B UD-IQ4_XS** (MoE, experts in VRAM + host, MTP) | 29.8 GiB | **582** | **79** |
+| LFM3-1.7B Q6_K | 1.5 GiB | 4746 | 194 |
+| MiniCPM5-2B Q4_K_M | 1.5 GiB | 3273 | 182 |
+| Qwen3.5-4B Q4_K_M | 2.6 GiB | 2240 | 106 |
+| Gemma 4 E4B Q4_K_M | 4.6 GiB | 1744 | 89 |
+| Ornith-1.5-9B Q4_K_M (with MTP) | 5.4 GiB | 1122 | 122 |
+| Qwen3.8-27B UD-IQ2_S | 7.8 GiB | 358 | 36 |
+| Xing4.0-29B-A4B IQ3_M (MoE) | 12.9 GiB | 884 | 54 |
+| Inkling-2-Mini Q4_K_XL (MoE) | 16.4 GiB | 477 | 44 |
+| Qwen3-30B-A3B Q4_K_M (MoE) | 17.3 GiB | 427 | 84 |
 
 Against llama.cpp's Vulkan backend on the same card (same-session numbers, speculative decoding off; see
 [docs/COMPARISON.md](docs/COMPARISON.md)), Ocak's prefill is 6-18% faster on the Qwen3.5-family hybrid

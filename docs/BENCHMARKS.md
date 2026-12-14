@@ -1,7 +1,7 @@
 # Benchmarks
 
 Hardware: AMD Ryzen 5 5600, Radeon RX 6700 XT 12 GB (RDNA 2, `gfx1031`), 32 GB RAM, Linux with
-Mesa RADV (Vulkan) and ROCm (HIP). Measured on 2026-11-30 at commit `e2fe91a` with
+Mesa RADV (Vulkan) and ROCm (HIP). Measured on 2026-12-14 at commit `a1b0e4b` (idle GPU) with
 
 ```bash
 ocak bench --prompt-tokens 512 --decode-tokens 64 [--backend hip]
@@ -9,34 +9,43 @@ ocak bench --prompt-tokens 512 --decode-tokens 64 [--backend hip]
 
 *Prefill* is a 512-token prompt; *decode* is 64 tokens generated right after it (so attention
 already spans ~512 tokens; short-prompt decode is faster). *MTP* shows draft tokens accepted
-when a model has a speculative-decoding head; its decode number includes the speed-up. The
-desktop was in use during these runs (the GPU was 10-17% busy with other work), which lowers
-prefill by up to ~10-15% compared with an idle GPU; treat differences under ~5% as noise.
+when a model has a speculative-decoding head; its decode number includes the speed-up. Treat
+differences under ~5% as run-to-run clock/thermal noise.
 
 ## Vulkan (default backend)
 
 | Model | Architecture | Size | Prefill (tok/s) | Decode (tok/s) | MTP |
 | :--- | :--- | ---: | ---: | ---: | :---: |
-| LFM3-1.7B-AD Q6_K | `lfm3` | 1.48 GiB | 3785 | 181 | |
-| MiniCPM5-2B Q4_K_M | `llama` | 1.45 GiB | 2780 | 160 | |
-| LFM2.5-2.6B Q4_K_M | `lfm2` | 1.56 GiB | 2615 | 163 | |
-| Qwen3.5-4B Q4_K_M | `qwen35` | 2.55 GiB | 2030 | 125 | 30% |
-| Nanbeige4.3-3B Q4_K_M | `nanbeige` (22x2 looped) | 2.60 GiB | 1177 | 81 | |
-| Qwopus3.5-9B Q4_K_M | `qwen35` | 5.24 GiB | 1033 | 60 | |
-| Ornith-1.5-9B Q4_K_M | `qwen35` | 5.38 GiB | 1001 | 113 | 98% |
-| Ternary-Bonsai-2.5-27B PTQ1_0 | `qwen35` | 5.80 GiB | 342 | 34 | 100% |
-| Qwen3.8-27B UD-IQ2_S | `qwen35` | 7.80 GiB | 306 | 36 | |
-| MiniCPM5-15B-A2.5B Q4_K_M | `minicpm5_moe` (MoE) | 8.49 GiB | 2102 | 156 | |
-| RVN IQ2_S | `qwen35` | 9.14 GiB | 284 | 66 | 100% |
-| Qwen3.8-27B i1-Q2_K | `qwen35` | 10.12 GiB | 321 | 56 | 100% |
-| Xing4.0-29B-A4B IQ3_XXS | `xing4_0` (MoE) | 10.79 GiB | 985 | 42 | |
-| Xing4.0-29B-A4B IQ3_M | `xing4_0` (MoE) | 12.92 GiB | 905 | 36 | |
-| Inkling-2-Mini Q4_K_XL | `inkling2_loop` (MoE) | 16.42 GiB | 594 | 26 | |
-| Qwen3-30B-A3B Q4_K_M | `qwen3moe` (MoE) | 17.28 GiB | 416 | 75 | |
-| Qwen4-35B-A3B Q4_K_M | `qwen4exp` (MoE) | 33.53 GiB | 548 | 70 | 100% |
+| **Qwen4-35B-A3B UD-IQ4_XS** | `qwen4exp` (MoE) | 29.84 GiB | **582** | **79** | 100% |
+| Gemma 3 1B Q4_K_M | `gemma3` | 0.75 GiB | 5374 | 261 | |
+| Qwen3-ASR-1.7B Q8_0 | `qwen3vl` | 2.02 GiB | 4914 | 163 | |
+| LFM3-1.7B-AD Q6_K | `lfm3` | 1.48 GiB | 4746 | 194 | |
+| Qwen3-1.7B Q4_K_M | `qwen3` | 1.03 GiB | 4563 | 226 | |
+| Qwen3-VL-2B Q4_K_M | `qwen3vl` | 1.03 GiB | 4547 | 227 | |
+| MiniCPM5-2B Q4_K_M | `llama` | 1.45 GiB | 3273 | 182 | |
+| LFM2.5-2.6B Q4_K_M | `lfm2` | 1.56 GiB | 3167 | 184 | |
+| Gemma 4 E2B Q4_K_M | `gemma4` | 2.89 GiB | 2721 | 144 | |
+| Gemma 3 4B Q4_K_M | `gemma3` | 2.32 GiB | 2456 | 115 | |
+| Qwen3-VL-4B Q4_K_M | `qwen3vl` | 2.33 GiB | 2265 | 113 | |
+| Qwen3-4B Q4_K_M | `qwen3` | 2.33 GiB | 2250 | 113 | |
+| Qwen3.5-4B Q4_K_M | `qwen35` | 2.55 GiB | 2240 | 106 | |
+| Gemma 4 E4B Q4_K_M | `gemma4` | 4.64 GiB | 1744 | 89 | |
+| Nanbeige4.3-3B Q4_K_M | `nanbeige` (22x2 looped) | 2.60 GiB | 1211 | 67 | |
+| Qwopus3.5-9B Q4_K_M | `qwen35` | 5.24 GiB | 1158 | 63 | |
+| Qwen3-VL-8B Q4_K_M | `qwen3vl` | 4.68 GiB | 1135 | 67 | |
+| Ornith-1.5-9B Q4_K_M | `qwen35` | 5.38 GiB | 1122 | 122 | 98% |
+| Xing4.0-29B-A4B IQ3_M | `xing4_0` (MoE) | 12.92 GiB | 884 | 54 | |
+| Gemma 4 12B Q4_K_M | `gemma4` | 6.63 GiB | 680 | 43 | |
+| MiniCPM5-15B-A2.5B Q4_K_M | `minicpm5_moe` (MoE) | 8.49 GiB | 570 | 69 | |
+| Inkling-2-Mini Q4_K_XL | `inkling2_loop` (MoE) | 16.42 GiB | 477 | 44 | |
+| Qwen3-30B-A3B Q4_K_M | `qwen3moe` (MoE) | 17.28 GiB | 427 | 84 | |
+| Qwen3.8-27B UD-IQ2_S | `qwen35` | 7.80 GiB | 358 | 36 | |
+| RVN IQ2_S | `qwen35` | 9.14 GiB | 344 | 69 | 100% |
+| Ternary-Bonsai-2.5-27B PTQ1_0 | `qwen35` | 5.80 GiB | 329 | 37 | 100% |
 
-The Qwen4 row was re-measured on 2026-12-05 for v0.4.2 (median of three runs). After an 11k-token prompt Qwen4
-decodes at about 58 tok/s.
+Qwen4-35B-A3B `UD-IQ4_XS` reaches up to **531k tokens** of Q8 KV context on this 12 GB card (raw
+indexer keys in GTT, `OCAK_QWEN4_RAW_GTT=1` by default); after an 11k-token prompt it decodes at
+about 58 tok/s, and at 131k context (`OCAK_QWEN4_GROW=0`) at ~70 tok/s.
 
 Qwen3-ASR-1.7B transcribes a short clip in about 1.5 s end to end.
 
@@ -44,26 +53,33 @@ Qwen3-ASR-1.7B transcribes a short clip in about 1.5 s end to end.
 
 | Model | Prefill (tok/s) | Decode (tok/s) | MTP |
 | :--- | ---: | ---: | :---: |
-| LFM3-1.7B-AD Q6_K | 3677 | 154 | |
-| MiniCPM5-2B Q4_K_M | 2303 | 127 | |
-| LFM2.5-2.6B Q4_K_M | 2789 | 149 | |
-| Qwen3.5-4B Q4_K_M | 1797 | 87 | |
-| Nanbeige4.3-3B Q4_K_M | 796 | 62 | |
-| Qwopus3.5-9B Q4_K_M | 994 | 56 | |
-| Ornith-1.5-9B Q4_K_M | 977 | 75 | 98% |
-| Ternary-Bonsai-2.5-27B PTQ1_0 | 297 | 25 | 100% |
-| Qwen3.8-27B UD-IQ2_S | 303 | 30 | |
-| MiniCPM5-15B-A2.5B Q4_K_M | 1183 | 127 | |
-| RVN IQ2_S | 275 | 50 | 100% |
-| Qwen3.8-27B i1-Q2_K | 287 | 27 (43 with MTP) | see note |
-| Xing4.0-29B-A4B IQ3_XXS | 158 | 23 | |
-| Xing4.0-29B-A4B IQ3_M | 152 | 22 | |
-| Inkling-2-Mini Q4_K_XL | 100 | 16 | |
+| Gemma 3 1B Q4_K_M | 6539 | 203 | |
+| LFM3-1.7B-AD Q6_K | 3988 | 167 | |
+| Qwen3-ASR-1.7B Q8_0 | 3572 | 113 | |
+| Qwen3-VL-2B Q4_K_M | 3319 | 140 | |
+| Qwen3-1.7B Q4_K_M | 3318 | 139 | |
+| LFM2.5-2.6B Q4_K_M | 3035 | 157 | |
+| MiniCPM5-2B Q4_K_M | 2513 | 139 | |
+| Gemma 4 E2B Q4_K_M | 2226 | 84 | |
+| Gemma 3 4B Q4_K_M | 1922 | 85 | |
+| Qwen3.5-4B Q4_K_M | 1885 | 90 | |
+| Qwen3-VL-4B Q4_K_M | 1428 | 85 | |
+| Qwen3-4B Q4_K_M | 1428 | 85 | |
+| Gemma 4 E4B Q4_K_M | 1337 | 58 | |
+| MiniCPM5-15B-A2.5B Q4_K_M | 1186 | 126 | |
+| Qwopus3.5-9B Q4_K_M | 1031 | 57 | |
+| Qwen3-VL-8B Q4_K_M | 877 | 55 | |
+| Nanbeige4.3-3B Q4_K_M | 796 | 56 | |
+| Gemma 4 12B Q4_K_M | 581 | 31 | |
+| Qwen3-30B-A3B Q4_K_M | 457 | 37 | |
+| Inkling-2-Mini Q4_K_XL | 403 | 36 | |
+| Xing4.0-29B-A4B IQ3_M | 356 | 34 | |
+| Ternary-Bonsai-2.5-27B PTQ1_0 | 301 | 26 | 100% |
 
-Qwen3.8-27B i1-Q2_K only fits its MTP head on HIP when about 600 MiB of VRAM is free after
-loading; with other programs using VRAM, MTP is turned off (decode 27 instead of ~43 tok/s).
+Note: Models whose weights exceed free VRAM on HIP (`Ornith-1.5-9B`, `Qwen3.8-27B`, `RVN-IQ2_S`)
+or architectures without a HIP path yet (`qwen4exp`) automatically fall back to Vulkan.
 Vulkan is faster for most models and remains the default; HIP is faster for short prompts on some
-dense models.
+dense models (and for `MiniCPM5-15B-A2.5B` when Vulkan spills experts).
 
 ## Compared with llama.cpp
 
