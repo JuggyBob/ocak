@@ -391,7 +391,7 @@ impl<'a> Recorder<'a> {
         batch: u32,
     ) {
         let pc = [off_u32(a_off), off_u32(b_off), n, slot_base, count, overwrite as u32];
-        let (pipe, gx) = if n % 4 == 0 && a_off % 16 == 0 && b_off % 16 == 0 {
+        let (pipe, gx) = if n.is_multiple_of(4) && a_off.is_multiple_of(16) && b_off.is_multiple_of(16) {
             (&self.ctx.pipelines.add_scaled_id4, (n / 4).div_ceil(256))
         } else {
             (&self.ctx.pipelines.add_scaled_id, n.div_ceil(256))
@@ -412,7 +412,7 @@ impl<'a> Recorder<'a> {
         overwrite: bool,
     ) {
         let pc = [off_u32(a_off), off_u32(b_off), n, slot_base, count, overwrite as u32];
-        let (pipe, gx) = if n % 4 == 0 && a_off % 16 == 0 && b_off % 16 == 0 {
+        let (pipe, gx) = if n.is_multiple_of(4) && a_off.is_multiple_of(16) && b_off.is_multiple_of(16) {
             (&self.ctx.pipelines.add_scaled_id4, (n / 4).div_ceil(256))
         } else {
             (&self.ctx.pipelines.add_scaled_id, n.div_ceil(256))

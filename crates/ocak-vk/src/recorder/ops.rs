@@ -148,7 +148,16 @@ impl<'a> Recorder<'a> {
         if quantize {
             let total = batch as u64 * out_stride as u64;
             let bytes = (total + total / 2).next_multiple_of(256);
-            if crate::select::prefill_q256() || !self.mmq || batch < 32 || !x_off.is_multiple_of(4) || !w_off.is_multiple_of(4) || !out_off.is_multiple_of(4) || !n.is_multiple_of(512) || !out_stride.is_multiple_of(32) || bytes > crate::select::Q8_SCRATCH_BYTES {
+            if crate::select::prefill_q256()
+                || !self.mmq
+                || batch < 32
+                || !x_off.is_multiple_of(4)
+                || !w_off.is_multiple_of(4)
+                || !out_off.is_multiple_of(4)
+                || !n.is_multiple_of(512)
+                || !out_stride.is_multiple_of(32)
+                || bytes > crate::select::Q8_SCRATCH_BYTES
+            {
                 self.rms_norm_groups_io(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups);
                 return;
             }
@@ -868,14 +877,7 @@ impl<'a> Recorder<'a> {
         } else {
             &self.ctx.pipelines.deltanet_step
         };
-        self.dispatch_raw(
-            pipe,
-            &bufs,
-            bytemuck::cast_slice(&pc),
-            (n_v_heads * head_dim).div_ceil(32),
-            1,
-            1,
-        );
+        self.dispatch_raw(pipe, &bufs, bytemuck::cast_slice(&pc), (n_v_heads * head_dim).div_ceil(32), 1, 1);
     }
 
     pub fn gated_rms_norm(&mut self, x: &Buffer, w: &Buffer, z: &Buffer, out: &Buffer, n_heads: u32, head_dim: u32, eps: f32) {
@@ -1014,7 +1016,7 @@ impl<'a> Recorder<'a> {
 
     pub fn hc_combine_batch(&mut self, res: &Buffer, block: &Buffer, inj: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        let (pipe, gx) = if n % 4 == 0 {
+        let (pipe, gx) = if n.is_multiple_of(4) {
             (&self.ctx.pipelines.hc_combine4, (n * hc / 4).div_ceil(256))
         } else {
             (&self.ctx.pipelines.hc_combine, (n * hc).div_ceil(256))
@@ -1026,7 +1028,7 @@ impl<'a> Recorder<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn hc_combine_add_batch(&mut self, res: &Buffer, a: &Buffer, b: &Buffer, inj: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        let (pipe, gx) = if n % 4 == 0 {
+        let (pipe, gx) = if n.is_multiple_of(4) {
             (&self.ctx.pipelines.hc_combine_add4, (n * hc / 4).div_ceil(256))
         } else {
             (&self.ctx.pipelines.hc_combine_add, (n * hc).div_ceil(256))

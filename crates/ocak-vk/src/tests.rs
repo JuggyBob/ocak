@@ -2820,7 +2820,14 @@ fn vk_kv_layout_attention_matches_rounded_reference() {
 #[test]
 fn vk_rms_norm_quant_matches_plain() {
     let c = VkContext::new().expect("vulkan init");
-    for (n, groups, batch) in [(2048u32, 2u32, 40u32), (512u32, 1u32, 40u32), (2048u32, 4u32, 40u32), (2048u32, 4u32, 33u32), (2048u32, 4u32, 32u32), (2048u32, 4u32, 34u32)] {
+    for (n, groups, batch) in [
+        (2048u32, 2u32, 40u32),
+        (512u32, 1u32, 40u32),
+        (2048u32, 4u32, 40u32),
+        (2048u32, 4u32, 33u32),
+        (2048u32, 4u32, 32u32),
+        (2048u32, 4u32, 34u32),
+    ] {
         let stride = n * groups;
         let mut s = 0x1234_5678u64;
         let mut next = || {
@@ -2875,13 +2882,31 @@ fn vk_rms_norm_quant_matches_plain() {
         let mut s2 = vec![0f32; nblocks * 4];
         c.download(&q8wrap, total, bytemuck::cast_slice_mut(&mut s2)).unwrap();
         for (i, (a, b)) in o1.iter().zip(&o2).enumerate() {
-            assert_eq!(a.to_bits(), b.to_bits(), "float out differs at {i} (row {}, col {}): plain={a} fused={b}", i as u32 / stride, i as u32 % stride);
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "float out differs at {i} (row {}, col {}): plain={a} fused={b}",
+                i as u32 / stride,
+                i as u32 % stride
+            );
         }
         for (i, (a, b)) in q1.iter().zip(&q2).enumerate() {
-            assert_eq!(a, b, "quant byte differs at {i} (row {}, col {}): plain={a} fused={b}", (i as u64) / stride as u64, (i as u64) % stride as u64);
+            assert_eq!(
+                a,
+                b,
+                "quant byte differs at {i} (row {}, col {}): plain={a} fused={b}",
+                (i as u64) / stride as u64,
+                (i as u64) % stride as u64
+            );
         }
         for (i, (a, b)) in s1.iter().zip(&s2).enumerate() {
-            assert_eq!(a.to_bits(), b.to_bits(), "scale differs at vec4 {} comp {}: plain={a} fused={b}", i / 4, i % 4);
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "scale differs at vec4 {} comp {}: plain={a} fused={b}",
+                i / 4,
+                i % 4
+            );
         }
     }
 }

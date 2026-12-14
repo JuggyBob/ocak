@@ -32,11 +32,10 @@
 #define BM 64u
 #ifdef GROUPED
 #define TN 4u
-#elif defined(HAS_MIN)
-#define TN 8u
-#else
+#elif defined(TN16) && !defined(HAS_MIN)
 #define TN 16u
-#define TN16
+#else
+#define TN 8u
 #endif
 #define BN (16u * TN)
 #define WPT (BN / 32u)          // activation words loaded per thread per K block

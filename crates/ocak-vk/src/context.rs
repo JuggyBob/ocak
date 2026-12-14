@@ -45,6 +45,7 @@ pub struct VkContext {
     pub(crate) device_name: String,
     pub(crate) subgroup_size: u32,
     pub(crate) vram_bytes: u64,
+    pub(crate) use_tn16: bool,
     pub(crate) pipelines: Pipelines,
     pub(crate) iq_buf: vk::Buffer,
     pub(crate) iq_mem: vk::DeviceMemory,
@@ -251,7 +252,7 @@ impl VkContext {
             let instance = entry.create_instance(&inst_ci, None)?;
 
             let devs = instance.enumerate_physical_devices()?;
-            let mut best: Option<(vk::PhysicalDevice, u32, String, u32, u64, i32)> = None;
+            let mut best: Option<(vk::PhysicalDevice, u32, String, u32, u32, u64, i32)> = None;
             let mut rejected: Vec<String> = Vec::new();
             for pd in devs {
                 let mut sg = vk::PhysicalDeviceSubgroupProperties::default();
@@ -306,11 +307,13 @@ impl VkContext {
                 if props.vendor_id == 0x1002 {
                     score += 50;
                 }
-                if best.as_ref().is_none_or(|b| score > b.5) {
-                    best = Some((pd, qf, name, sg.subgroup_size, vram, score));
+                if best.as_ref().is_none_or(|b| score > b.6) {
+                    best = Some((pd, qf, name, props.vendor_id, sg.subgroup_size, vram, score));
                 }
             }
-            let (phys, qf, device_name, subgroup_size, vram_bytes, _) = best.ok_or_else(|| VkError::NoDevice(rejected.join("; ")))?;
+            let (phys, qf, device_name, vendor_id, subgroup_size, vram_bytes, _) =
+                best.ok_or_else(|| VkError::NoDevice(rejected.join("; ")))?;
+            let use_tn16 = crate::select::use_qmm_tn16(vendor_id, &device_name);
             let mem_props = instance.get_physical_device_memory_properties(phys);
 
             let exts = instance.enumerate_device_extension_properties(phys)?;
@@ -414,7 +417,7 @@ impl VkContext {
                 .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default().initial_data(&initial), None)
                 .or_else(|_| device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None))
                 .unwrap_or(vk::PipelineCache::null());
-            let pipelines = Pipelines::create(&device, use_push_desc, has_mixed_dot, sg_policy, cache);
+            let pipelines = Pipelines::create(&device, use_push_desc, has_mixed_dot, sg_policy, use_tn16, cache);
             if cache != vk::PipelineCache::null() {
                 if let (Ok(data), Some(path)) = (device.get_pipeline_cache_data(cache), cache_path.as_ref()) {
                     if !data.is_empty() && data.len() != initial.len() {
@@ -543,6 +546,7 @@ impl VkContext {
                 device_name,
                 subgroup_size,
                 vram_bytes,
+                use_tn16,
                 pipelines,
                 iq_buf,
                 iq_mem,

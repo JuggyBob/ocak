@@ -132,6 +132,25 @@ pub(crate) fn qmm_splitk_target() -> u32 {
     *V.get_or_init(|| std::env::var("OCAK_QMM_SPLITK").ok().and_then(|s| s.parse().ok()).unwrap_or(160))
 }
 
+/// Whether to use the wider TN=16 (BN=256) dense int8 GEMM variant for non-`HAS_MIN` formats.
+/// RDNA3/4 (larger VGPR file) gains 16–19% on IQ4_XS; RDNA2 (RX 6700 XT) spills VGPRs (-26..-45%),
+/// so default to TN=16 only on AMD RDNA3+ GPUs (overrideable with `OCAK_QMM_TN16=0|1`).
+pub(crate) fn use_qmm_tn16(vendor_id: u32, device_name: &str) -> bool {
+    if let Ok(v) = std::env::var("OCAK_QMM_TN16") {
+        return v != "0";
+    }
+    if vendor_id != 0x1002 {
+        return false;
+    }
+    let up = device_name.to_ascii_uppercase();
+    [
+        "RX 7", "RX 8", "RX 9", "W7", "W8", "W9", "RADEON 7", "RADEON 8", "780M", "760M", "880M", "890M", "8050S", "8060S", "GFX11",
+        "GFX12",
+    ]
+    .iter()
+    .any(|p| up.contains(p))
+}
+
 /// Smallest batch that uses the tiled prefill matmul (env `OCAK_QMMT_MIN`, default 32).
 pub(crate) fn qmmt_min_batch() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
