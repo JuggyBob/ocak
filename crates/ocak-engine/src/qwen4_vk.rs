@@ -1068,8 +1068,27 @@ impl Qwen4VkExec {
                 )));
             }
         }
-        self.replan((self.gs.budget)(new_cap))?;
-        self.resize_buffers(new_cap)?;
+        // First try the planned budget (experts resident when it fits). If the physical
+        // allocations do not fit (e.g. a vision projector is present but its encoder is
+        // not loaded yet), step the expert budget down in 512MiB increments and retry
+        // instead of failing the request: text keeps serving (resident when the fit
+        // allows, partially demoted when it does not), never a hard 500 from grow().
+        // regrow() is idempotent at equal sizes, so retries after a partial resize converge.
+        let mut budget = (self.gs.budget)(new_cap);
+        let mut attempt = 0;
+        loop {
+            match self.replan(budget).and_then(|()| self.resize_buffers(new_cap)) {
+                Ok(()) => break,
+                Err(e) => {
+                    if attempt >= 4 {
+                        return Err(e);
+                    }
+                    attempt += 1;
+                    budget = budget.saturating_sub(512 << 20);
+                    eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying with expert budget {} MiB", budget >> 20);
+                }
+            }
+        }
         self.cap = new_cap;
         self.log_capacity(old_cap, t0);
         Ok(())

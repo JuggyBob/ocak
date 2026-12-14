@@ -1378,11 +1378,11 @@ impl Qwen4Mem {
                     m.get_str("clip.projector_type") == Some("qwen3vl_merger") && m.get_u64("clip.vision.projection_dim") == Some(width)
                 })
         });
-        if found {
-            1000 << 20
-        } else {
-            0
-        }
+        // The encoder loads lazily on the first image request (host-resident until
+        // then, CPU fallback when VRAM is full), so planning reserves only a small
+        // activation margin for it; experts stay resident at every tier with the
+        // projector present, and grow() steps the budget down if the fit fails.
+        if found { 256 << 20 } else { 0 }
     }
 
     /// VRAM held regardless of where the routed experts live: dense weights, scratch and one staging layer.
