@@ -420,7 +420,9 @@ impl Pipelines {
                 Sg32Policy::All => true,
                 // Dense int8 prefill matmuls only: the grouped MoE ones (qmmqg_*) measured
                 // 1-2% slower pinned to wave32 (Xing / Inkling prefill).
-                Sg32Policy::PrefillMatmuls => name.starts_with("qmmq") && !name.starts_with("qmmqg"),
+                // Native subgroup width measured faster on gfx1102 (bench 2048x8192x3072:
+                // Q4K/Q5K -6..-9%, IQ4_XS -3%, Q8_0 hc_down shape -17% vs wave32-pinned).
+                Sg32Policy::PrefillMatmuls => false,
                 Sg32Policy::None => false,
             };
             build_pipeline(device, spv, name, nb, pc, use_push_desc, sg32, cache)
