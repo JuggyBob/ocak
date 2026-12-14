@@ -489,12 +489,14 @@ void dqi32(uint rb, uint blk, out uint q[8], out vec4 dm) {
     }
     dm = vec4(dsup * float(2u * ((s16 >> ssh) & 7u) + 1u), dsup * float(2u * ((s16 >> (ssh + 3u)) & 7u) + 1u), 0.0, 0.0) * 0.125;
 #elif defined(IQ4_XS)
+    // 136-byte superblocks are 4-byte aligned: d, scales_h, scales_l are two aligned word loads.
     uint b = rb + (blk >> 3) * 136u;
-    uint shb = uint(w[b + 2u]) | (uint(w[b + 3u]) << 8);
-    uint sl = uint(w[b + 4u + ib / 2u]);
-    int ls = int((sl >> (4u * (ib & 1u))) & 0xFu) | int(((shb >> (2u * ib)) & 3u) << 4);
-    float d = f16at(b) * float(ls - 32);
-    uint qo = (b + 8u + ib * 16u) >> 2;   // 136-byte superblocks: 4-byte aligned
+    uint wb = b >> 2;
+    uint w0 = w32[wb];
+    uint w1 = w32[wb + 1u];
+    int ls = int((w1 >> (4u * ib)) & 0xFu) | int(((w0 >> (16u + 2u * ib)) & 3u) << 4);
+    float d = unpackHalf2x16(w0).x * float(ls - 32);
+    uint qo = wb + 2u + ib * 4u;
     for (uint wv = 0u; wv < 4u; wv++) {
         uint ww = w32[qo + wv];
         // bytes 4wv..4wv+3 hold weights 4wv.. (low nibble) and 16 + 4wv.. (high nibble)
@@ -598,31 +600,39 @@ void dqi32(uint rb, uint blk, out uint q[8], out vec4 dm) {
     }
     dm = vec4(dh[0], dh[1], 0.0, 0.0);
 #elif defined(PTQ1_0)
-    uint b = rb + (blk >> 2) * 28u;
+    // 28-byte blocks are 4-byte aligned: qs[0..23] = 6 words, qh[0..1] + f16 d = word 6.
+    uint wb = (rb + (blk >> 2) * 28u) >> 2;
     uint sub = (blk & 3u) * 32u;
-    float d = f16at(b + 26u);
+    uint tail = w32[wb + 6u];
+    float d = unpackHalf2x16(tail >> 16).x;
     const uint POW3[5] = uint[5](1u, 3u, 9u, 27u, 81u);
     for (uint g = 0u; g < 4u; g++) {
         uint s = sub + g * 8u;
         int v[8];
         if (s < 80u) {
             uint n = s >> 4;
-            uint m0 = s & 15u;
+            uint m0 = (s & 15u) >> 2;
             uint p = POW3[n];
-            for (uint i = 0u; i < 8u; i++) {
-                uint qb = (uint(w[b + m0 + i]) * p) & 0xFFu;
-                v[i] = int((qb * 3u) >> 8) - 1;
+            uint qw0 = w32[wb + m0], qw1 = w32[wb + m0 + 1u];
+            for (uint i = 0u; i < 4u; i++) {
+                uint qb0 = (byte_of(qw0, i) * p) & 0xFFu;
+                uint qb1 = (byte_of(qw1, i) * p) & 0xFFu;
+                v[i]      = int((qb0 * 3u) >> 8) - 1;
+                v[i + 4u] = int((qb1 * 3u) >> 8) - 1;
             }
         } else if (s < 120u) {
             uint n = (s - 80u) >> 3;
             uint p = POW3[n];
-            for (uint i = 0u; i < 8u; i++) {
-                uint qb = (uint(w[b + 16u + i]) * p) & 0xFFu;
-                v[i] = int((qb * 3u) >> 8) - 1;
+            uint qw0 = w32[wb + 4u], qw1 = w32[wb + 5u];
+            for (uint i = 0u; i < 4u; i++) {
+                uint qb0 = (byte_of(qw0, i) * p) & 0xFFu;
+                uint qb1 = (byte_of(qw1, i) * p) & 0xFFu;
+                v[i]      = int((qb0 * 3u) >> 8) - 1;
+                v[i + 4u] = int((qb1 * 3u) >> 8) - 1;
             }
         } else {
-            uint b0 = uint(w[b + 24u]);
-            uint b1 = uint(w[b + 25u]);
+            uint b0 = tail & 0xFFu;
+            uint b1 = (tail >> 8) & 0xFFu;
             for (uint n = 0u; n < 4u; n++) {
                 uint p = POW3[n];
                 v[2u * n]      = int((((b0 * p) & 0xFFu) * 3u) >> 8) - 1;
