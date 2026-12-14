@@ -355,6 +355,135 @@ fn mel_to_hz_slaney(mel: f64) -> f64 {
     }
 }
 
+/// Precomputed twiddle tables for a 400-point real FFT factorized as 25 x 16 (Cooley-Tukey).
+struct Fft400Tables {
+    /// cos/sin(2*pi*k1*n1/25) for k1 in 1..=12, n1 in 0..25
+    c25: [[f32; 25]; 12],
+    s25: [[f32; 25]; 12],
+    /// cos/sin(2*pi*q/400) for q in 0..400 (inter-stage twiddles W_400^{k1*n2})
+    c400: [f32; 400],
+    s400: [f32; 400],
+    /// cos/sin(2*pi*k/16) for k in 0..8 (16-pt radix-2 FFT twiddles)
+    c16: [f32; 8],
+    s16: [f32; 8],
+}
+
+impl Fft400Tables {
+    fn get() -> &'static Self {
+        use std::sync::OnceLock;
+        static TABLES: OnceLock<Fft400Tables> = OnceLock::new();
+        TABLES.get_or_init(|| {
+            let mut c25 = [[0.0f32; 25]; 12];
+            let mut s25 = [[0.0f32; 25]; 12];
+            for k1 in 1..=12 {
+                for n1 in 0..25 {
+                    let a = 2.0 * std::f64::consts::PI * (k1 * n1) as f64 / 25.0;
+                    c25[k1 - 1][n1] = a.cos() as f32;
+                    s25[k1 - 1][n1] = a.sin() as f32;
+                }
+            }
+            let mut c400 = [0.0f32; 400];
+            let mut s400 = [0.0f32; 400];
+            for q in 0..400 {
+                let a = 2.0 * std::f64::consts::PI * q as f64 / 400.0;
+                c400[q] = a.cos() as f32;
+                s400[q] = a.sin() as f32;
+            }
+            let mut c16 = [0.0f32; 8];
+            let mut s16 = [0.0f32; 8];
+            for k in 0..8 {
+                let a = 2.0 * std::f64::consts::PI * k as f64 / 16.0;
+                c16[k] = a.cos() as f32;
+                s16[k] = a.sin() as f32;
+            }
+            Self {
+                c25,
+                s25,
+                c400,
+                s400,
+                c16,
+                s16,
+            }
+        })
+    }
+
+    /// Computes `|DFT(x)[k]|^2` for `k = 0..201` on stack buffers via 25x16 Cooley-Tukey FFT.
+    fn mag2(&self, x: &[f32; 400], mag2: &mut [f32; 201]) {
+        const BITREV16: [usize; 16] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15];
+        // Step 1: 16 real 25-point DFTs (Hermitian symmetry: only k1 = 0..=12 computed).
+        let mut yr = [[0.0f32; 16]; 25];
+        let mut yi = [[0.0f32; 16]; 25];
+        for n2 in 0..16 {
+            let mut col = [0.0f32; 25];
+            let mut sum = 0.0f32;
+            for n1 in 0..25 {
+                let v = x[16 * n1 + n2];
+                col[n1] = v;
+                sum += v;
+            }
+            yr[0][n2] = sum;
+            for k1 in 1..=12 {
+                let cc = &self.c25[k1 - 1];
+                let ss = &self.s25[k1 - 1];
+                let (mut r, mut im) = (0.0f32, 0.0f32);
+                for n1 in 0..25 {
+                    let v = col[n1];
+                    r += v * cc[n1];
+                    im -= v * ss[n1];
+                }
+                yr[k1][n2] = r;
+                yi[k1][n2] = im;
+                yr[25 - k1][n2] = r;
+                yi[25 - k1][n2] = -im;
+            }
+        }
+        // Step 2: 25 twiddle-multiplied 16-point radix-2 FFTs.
+        for k1 in 0..25 {
+            let mut re = [0.0f32; 16];
+            let mut im = [0.0f32; 16];
+            for n2 in 0..16 {
+                let q = (k1 * n2) % 400;
+                let wr = self.c400[q];
+                let wi = -self.s400[q];
+                let a = yr[k1][n2];
+                let b = yi[k1][n2];
+                let idx = BITREV16[n2];
+                re[idx] = a * wr - b * wi;
+                im[idx] = a * wi + b * wr;
+            }
+            let mut half = 1usize;
+            while half < 16 {
+                let len = half << 1;
+                let step = 16 / len;
+                let mut base = 0usize;
+                while base < 16 {
+                    for k in 0..half {
+                        let q = k * step;
+                        let wr = self.c16[q];
+                        let wi = -self.s16[q];
+                        let i = base + k;
+                        let j = i + half;
+                        let tr = wr * re[j] - wi * im[j];
+                        let ti = wr * im[j] + wi * re[j];
+                        re[j] = re[i] - tr;
+                        im[j] = im[i] - ti;
+                        re[i] += tr;
+                        im[i] += ti;
+                    }
+                    base += len;
+                }
+                half = len;
+            }
+            for k2 in 0..16 {
+                let k = k1 + 25 * k2;
+                if k <= 200 {
+                    mag2[k] = re[k2] * re[k2] + im[k2] * im[k2];
+                }
+            }
+        }
+    }
+}
+
 /// Computes Whisper/Qwen3A-compatible 128-bin log-mel spectrogram windows (`[n_mel=128, n_frames_padded]`, multiple of 100).
 pub fn compute_qwen3a_mel_windows(samples: &[f32]) -> Vec<(Vec<f32>, usize)> {
     const N_FFT: usize = 400;
@@ -404,17 +533,7 @@ pub fn compute_qwen3a_mel_windows(samples: &[f32]) -> Vec<(Vec<f32>, usize)> {
         }
     }
 
-    // Precompute DFT cos/sin tables [N_BINS, N_FFT]
-    let mut cos_t = vec![0f32; N_BINS * N_FFT];
-    let mut sin_t = vec![0f32; N_BINS * N_FFT];
-    for k in 0..N_BINS {
-        let base = 2.0 * PI * k as f32 / N_FFT as f32;
-        for n in 0..N_FFT {
-            let a = base * n as f32;
-            cos_t[k * N_FFT + n] = a.cos();
-            sin_t[k * N_FFT + n] = a.sin();
-        }
-    }
+    let fft400 = Fft400Tables::get();
 
     let n_frames_full = if padded.len() >= N_FFT {
         (padded.len() - N_FFT) / HOP + 1
@@ -436,16 +555,7 @@ pub fn compute_qwen3a_mel_windows(samples: &[f32]) -> Vec<(Vec<f32>, usize)> {
                 win[n] = padded[off + n] * hann[n];
             }
             let mut mag2 = [0f32; N_BINS];
-            for k in 0..N_BINS {
-                let (mut re, mut im) = (0f32, 0f32);
-                let cb = &cos_t[k * N_FFT..(k + 1) * N_FFT];
-                let sb = &sin_t[k * N_FFT..(k + 1) * N_FFT];
-                for n in 0..N_FFT {
-                    re += win[n] * cb[n];
-                    im -= win[n] * sb[n];
-                }
-                mag2[k] = re * re + im * im;
-            }
+            fft400.mag2(&win, &mut mag2);
             let mut mel = vec![0f32; N_MEL];
             for m in 0..N_MEL {
                 let row = &fb[m * N_BINS..(m + 1) * N_BINS];
@@ -1006,5 +1116,80 @@ mod resample_tests {
                 10.0 * (sig / err).log10()
             );
         }
+    }
+
+    #[test]
+    fn fft400_mag2_matches_dft() {
+        let mut x = [0.0f32; 400];
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = ((i as f32) * 0.17).sin() + 0.4 * ((i as f32) * 0.61).cos();
+        }
+        let mut fast = [0.0f32; 201];
+        super::Fft400Tables::get().mag2(&x, &mut fast);
+        let mut max_rel = 0.0f32;
+        for (k, &f) in fast.iter().enumerate() {
+            let base = 2.0 * std::f64::consts::PI * k as f64 / 400.0;
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (n, &v) in x.iter().enumerate() {
+                let a = base * n as f64;
+                re += v as f64 * a.cos();
+                im -= v as f64 * a.sin();
+            }
+            let r = (re * re + im * im) as f32;
+            let rel = (f - r).abs() / r.max(1.0);
+            max_rel = max_rel.max(rel);
+        }
+        assert!(max_rel < 1e-4, "fft400_mag2 max_rel={max_rel}");
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn fft400_mag2_bench() {
+        let mut x = [0.0f32; 400];
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = ((i as f32) * 0.17).sin();
+        }
+        let tbl = super::Fft400Tables::get();
+        let frames = 3000usize;
+        let mut mag2 = [0.0f32; 201];
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..frames {
+            tbl.mag2(&x, &mut mag2);
+            std::hint::black_box(&mag2);
+        }
+        let dt_fft = t0.elapsed();
+
+        let mut cos_t = vec![0f32; 201 * 400];
+        let mut sin_t = vec![0f32; 201 * 400];
+        let t1 = std::time::Instant::now();
+        for k in 0..201 {
+            let base = 2.0 * std::f32::consts::PI * k as f32 / 400.0;
+            for n in 0..400 {
+                let a = base * n as f32;
+                cos_t[k * 400 + n] = a.cos();
+                sin_t[k * 400 + n] = a.sin();
+            }
+        }
+        for _ in 0..frames {
+            for k in 0..201 {
+                let (mut re, mut im) = (0f32, 0f32);
+                let cb = &cos_t[k * 400..(k + 1) * 400];
+                let sb = &sin_t[k * 400..(k + 1) * 400];
+                for n in 0..400 {
+                    re += x[n] * cb[n];
+                    im -= x[n] * sb[n];
+                }
+                mag2[k] = re * re + im * im;
+            }
+            std::hint::black_box(&mag2);
+        }
+        let dt_dft = t1.elapsed();
+        println!(
+            "qwen3a 30s (3000 frames) STFT: dft={:.2} ms, fft400={:.2} ms ({:.1}x)",
+            dt_dft.as_secs_f64() * 1e3,
+            dt_fft.as_secs_f64() * 1e3,
+            dt_dft.as_secs_f64() / dt_fft.as_secs_f64()
+        );
     }
 }
