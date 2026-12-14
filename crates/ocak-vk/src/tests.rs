@@ -1152,6 +1152,8 @@ fn vk_qmm_tiled_bench() {
         WType::IQ2XXS,
         WType::IQ2S,
         WType::IQ1S,
+        WType::Q5K,
+        WType::IQ4XS,
     ] {
         if only.as_deref().is_some_and(|o| !o.split(',').any(|t| t == format!("{wt:?}"))) {
             continue;
@@ -1181,7 +1183,13 @@ fn vk_qmm_tiled_bench() {
 #[ignore = "benchmark"]
 fn vk_qmm_grouped_bench() {
     let c = VkContext::new().expect("vulkan init");
-    let (n_exp, n_used, batch) = (64usize, 4usize, 256usize);
+    let (n_exp, n_used, batch) = std::env::var("OCAK_BENCH_GSHAPE")
+        .ok()
+        .and_then(|v| {
+            let p: Vec<usize> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (p.len() == 3).then(|| (p[0], p[1], p[2]))
+        })
+        .unwrap_or((64, 4, 256));
     let mut s = 0x2545_F491u64;
     let mut next = || -> u32 {
         s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -1201,7 +1209,17 @@ fn vk_qmm_grouped_bench() {
     let bids = c.create_device_buffer((ids.len() * 4) as u64).unwrap();
     c.upload(&bids, 0, bytemuck::cast_slice(&ids)).unwrap();
     let blist = c.create_device_buffer((n_exp * (batch + 1) * 4) as u64).unwrap();
-    for (k, m) in [(3584usize, 1024usize), (1024, 3584)] {
+    let pairs: Vec<(usize, usize)> = std::env::var("OCAK_BENCH_GKM")
+        .ok()
+        .and_then(|v| {
+            let p: Vec<(usize, usize)> = v.split(';').filter_map(|s| {
+                let mut it = s.split(',').filter_map(|x| x.trim().parse::<usize>().ok());
+                Some((it.next()?, it.next()?))
+            }).collect();
+            (!p.is_empty()).then_some(p)
+        })
+        .unwrap_or_else(|| vec![(3584, 1024), (1024, 3584)]);
+    for (k, m) in pairs {
         let x: Vec<f32> = (0..batch * n_used * k).map(|i| ((i % 31) as f32 - 15.0) * 0.01).collect();
         let bx = c.create_device_buffer((x.len() * 4) as u64).unwrap();
         c.upload(&bx, 0, bytemuck::cast_slice(&x)).unwrap();
@@ -1215,6 +1233,10 @@ fn vk_qmm_grouped_bench() {
             WType::IQ2S,
             WType::IQ4XS,
             WType::NVFP4,
+            WType::IQ2XS,
+            WType::IQ2XXS,
+            WType::IQ1S,
+            WType::IQ1M,
         ] {
             let slice = m * wt.row_bytes(k as u32) as usize;
             let raw: Vec<u8> = (0..n_exp * slice).map(|i| (i.wrapping_mul(2654435761) >> 7) as u8 & 0x3F).collect();
