@@ -32,8 +32,11 @@
 #define BM 64u
 #ifdef GROUPED
 #define TN 4u
-#else
+#elif defined(HAS_MIN)
 #define TN 8u
+#else
+#define TN 16u
+#define TN16
 #endif
 #define BN (16u * TN)
 #define WPT (BN / 32u)          // activation words loaded per thread per K block
@@ -217,6 +220,20 @@ void main() {
                     for (uint j = 0u; j < TN; j++)
                         ia[j][i] += dotPacked4x8EXT(int(wv[i]), int(xr[j]));
 #else
+#ifdef TN16
+                uvec4 xa = xs[kw * (BN / 4u) + ty * 4u];
+                uvec4 xb = xs[kw * (BN / 4u) + ty * 4u + 1u];
+                uvec4 xc = xs[kw * (BN / 4u) + ty * 4u + 2u];
+                uvec4 xd = xs[kw * (BN / 4u) + ty * 4u + 3u];
+                for (uint i = 0u; i < TM; i++) {
+                    for (uint j = 0u; j < 4u; j++) {
+                        ia[j][i] += dotPacked4x8EXT(int(wv[i]), int(xa[j]));
+                        ia[j + 4u][i] += dotPacked4x8EXT(int(wv[i]), int(xb[j]));
+                        ia[j + 8u][i] += dotPacked4x8EXT(int(wv[i]), int(xc[j]));
+                        ia[j + 12u][i] += dotPacked4x8EXT(int(wv[i]), int(xd[j]));
+                    }
+                }
+#else
                 uvec4 xa = xs[kw * (BN / 4u) + ty * 2u];
                 uvec4 xb = xs[kw * (BN / 4u) + ty * 2u + 1u];
                 for (uint i = 0u; i < TM; i++) {
@@ -225,6 +242,7 @@ void main() {
                         ia[j + 4u][i] += dotPacked4x8EXT(int(wv[i]), int(xb[j]));
                     }
                 }
+#endif
 #endif
             }
             float wd[TM];
@@ -260,6 +278,20 @@ void main() {
                     for (uint j = 0u; j < TN; j++)
                         ia[j][i] += dotPacked4x8EXT(int(wv[i]), int(xr[j]));
 #else
+#ifdef TN16
+                uvec4 xa = xs[kw * (BN / 4u) + ty * 4u];
+                uvec4 xb = xs[kw * (BN / 4u) + ty * 4u + 1u];
+                uvec4 xc = xs[kw * (BN / 4u) + ty * 4u + 2u];
+                uvec4 xd = xs[kw * (BN / 4u) + ty * 4u + 3u];
+                for (uint i = 0u; i < TM; i++) {
+                    for (uint j = 0u; j < 4u; j++) {
+                        ia[j][i] += dotPacked4x8EXT(int(wv[i]), int(xa[j]));
+                        ia[j + 4u][i] += dotPacked4x8EXT(int(wv[i]), int(xb[j]));
+                        ia[j + 8u][i] += dotPacked4x8EXT(int(wv[i]), int(xc[j]));
+                        ia[j + 12u][i] += dotPacked4x8EXT(int(wv[i]), int(xd[j]));
+                    }
+                }
+#else
                 uvec4 xa = xs[kw * (BN / 4u) + ty * 2u];
                 uvec4 xb = xs[kw * (BN / 4u) + ty * 2u + 1u];
                 for (uint i = 0u; i < TM; i++) {
@@ -268,6 +300,7 @@ void main() {
                         ia[j + 4u][i] += dotPacked4x8EXT(int(wv[i]), int(xb[j]));
                     }
                 }
+#endif
 #endif
             }
             float wd[TM];

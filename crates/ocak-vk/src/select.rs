@@ -79,6 +79,8 @@ pub fn has_tiled_qmm(ty: WType) -> bool {
 /// Tile shape of qmm_tiled.comp (16*TM rows x 16*TN tokens); keep in sync with the shader defaults.
 pub(crate) const QMMT_BM: u32 = 64;
 pub(crate) const QMMT_BN: u32 = 128;
+/// Column tile of the dense int8 kernel (qmm_q8.comp TN=16).
+pub(crate) const QMMQ_BN: u32 = 256;
 /// Column tile of the grouped variant (16 * TN with -DGROUPED).
 pub(crate) const QMMG_BN: u32 = 32;
 /// Tokens per workgroup in mla_attn_prefill.comp (its TOKS).
