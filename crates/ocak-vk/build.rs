@@ -42,6 +42,7 @@ fn main() {
         "qmv_q2_k",
         "qmv_q3_k",
         "rms_norm_heads",
+        "rms_norm_quant",
         "shortconv_step",
         "ssm_conv_silu",
         "deltanet_step",
@@ -50,8 +51,12 @@ fn main() {
         "gated_rms_norm_sig",
         "hc_lo",
         "hc_gate_mix",
+        "hc_gate_mix_quant",
         "hc_combine",
+        "hc_combine4",
         "hc_combine_add",
+        "hc_combine_add4",
+        "add_scaled_id4",
         "ple_gate",
         "ple_conv",
         "idx_pool",
@@ -126,7 +131,7 @@ fn main() {
     // Sources compiled several times with different defines: (output name, source, defines).
     println!("cargo:rerun-if-changed=shaders/dequant_i8.glsl");
     println!("cargo:rerun-if-changed=shaders/qmv_q8.comp");
-    let variants: [(&str, &str, &[&str]); 92] = [
+    let variants: [(&str, &str, &[&str]); 94] = [
         ("attention_split_wide", "shaders/attention_split.comp", &["-DNJ=8"]),
         ("attention_wide", "shaders/attention.comp", &["-DNJ=8"]),
         ("attention_bidir_64", "shaders/attention_bidir.comp", &["-DHD=64"]),
@@ -160,6 +165,7 @@ fn main() {
         ("inkling_attn_prefill_f2", "shaders/inkling_attn_prefill.comp", &["-DFDOT2"]),
         ("quant_q8_256", "shaders/quant_q8.comp", &["-DGROUP256"]),
         ("idx_score", "shaders/idx_topk.comp", &["-DSCORE"]),
+        ("idx_score4", "shaders/idx_topk.comp", &["-DSCORE", "-DNH4"]),
         ("qmmq256_q4_k", "shaders/qmm_q8.comp", &["-DQ4_K", "-DACT256"]),
         ("qmmq256_q5_k", "shaders/qmm_q8.comp", &["-DQ5_K", "-DACT256"]),
         ("qmmq256_q6_k", "shaders/qmm_q8.comp", &["-DQ6_K", "-DACT256"]),
@@ -234,6 +240,7 @@ fn main() {
         ("qmmqg_nvfp4", "shaders/qmm_q8.comp", &["-DNVFP4", "-DGROUPED"]),
         ("qmmqg_ptq1_0", "shaders/qmm_q8.comp", &["-DPTQ1_0", "-DGROUPED"]),
         ("deltanet_step_128", "shaders/deltanet_step.comp", &["-DHD128"]),
+        ("deltanet_chunk_128", "shaders/deltanet_chunk.comp", &["-DHD128"]),
         ("ssm_conv_silu_d3", "shaders/ssm_conv_silu.comp", &["-DDCONV3"]),
     ];
     for (name, src, defs) in variants {

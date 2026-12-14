@@ -101,6 +101,87 @@ impl<'a> Recorder<'a> {
         batch: u32,
         groups: u32,
     ) {
+        self.rms_norm_groups_impl(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups, false);
+    }
+
+    /// `rms_norm_groups_io` plus fused Q8 quantization of the output rows into the q8 scratch
+    /// (same blocks/formulas as quantize_q8_mode, cache-seeded for the following matmul).
+    /// Falls back to plain rms_norm_groups_io when the int8 path cannot quantize this shape
+    /// (same gates as quantize_q8_mode, plus n % 512 == 0 for the fused reduction mapping)
+    /// or Q256 mode is on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rms_norm_groups_quant_io(
+        &mut self,
+        x: &Buffer,
+        x_off: u64,
+        x_stride: u32,
+        w: &Buffer,
+        w_off: u64,
+        out: &Buffer,
+        out_off: u64,
+        out_stride: u32,
+        n: u32,
+        eps: f32,
+        batch: u32,
+        groups: u32,
+    ) {
+        self.rms_norm_groups_impl(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rms_norm_groups_impl(
+        &mut self,
+        x: &Buffer,
+        x_off: u64,
+        x_stride: u32,
+        w: &Buffer,
+        w_off: u64,
+        out: &Buffer,
+        out_off: u64,
+        out_stride: u32,
+        n: u32,
+        eps: f32,
+        batch: u32,
+        groups: u32,
+        quantize: bool,
+    ) {
+        if quantize {
+            let total = batch as u64 * out_stride as u64;
+            let bytes = (total + total / 2).next_multiple_of(256);
+            if crate::select::prefill_q256() || !self.mmq || batch < 32 || !x_off.is_multiple_of(4) || !w_off.is_multiple_of(4) || !out_off.is_multiple_of(4) || !n.is_multiple_of(512) || !out_stride.is_multiple_of(32) || bytes > crate::select::Q8_SCRATCH_BYTES {
+                self.rms_norm_groups_io(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups);
+                return;
+            }
+            if self.q8_cursor + bytes > crate::select::Q8_SCRATCH_BYTES {
+                self.barrier();
+                self.q8_cursor = 0;
+            }
+            let q_off = self.q8_cursor;
+            self.q8_cursor += bytes;
+            let pc = [
+                off_u32(x_off),
+                off_u32(w_off),
+                off_u32(out_off),
+                n,
+                eps.to_bits(),
+                x_stride,
+                out_stride,
+                if groups > 1 { n } else { 0 },
+                (q_off / 4) as u32,
+                ((q_off + total) / 16) as u32,
+            ];
+            let q8 = self.ctx.q8_scratch;
+            self.dispatch_raw(
+                &self.ctx.pipelines.rms_norm_quant,
+                &[x.buf, w.buf, out.buf, q8, q8],
+                bytemuck::cast_slice(&pc),
+                groups,
+                batch,
+                1,
+            );
+            self.q8_cache_put((out.buf, out_off, out_stride, batch, q_off));
+            return;
+        }
         let pc = [
             off_u32(x_off),
             off_u32(w_off),
@@ -780,12 +861,21 @@ impl<'a> Recorder<'a> {
         let pc = [n_k_heads, n_v_heads, head_dim, eps.to_bits(), batch];
         let bufs = [qkv.buf, alpha.buf, beta.buf, dt_bias.buf, ssm_a.buf, state.buf, out.buf];
         // 32 state rows (8-lane clusters) per 256-thread workgroup.
-        let pipe = if head_dim == 128 {
+        let pipe = if head_dim == 128 && batch >= 256 && crate::select::deltanet_chunk() {
+            &self.ctx.pipelines.deltanet_chunk_128
+        } else if head_dim == 128 {
             &self.ctx.pipelines.deltanet_step_128
         } else {
             &self.ctx.pipelines.deltanet_step
         };
-        self.dispatch_raw(pipe, &bufs, bytemuck::cast_slice(&pc), (n_v_heads * head_dim).div_ceil(32), 1, 1);
+        self.dispatch_raw(
+            pipe,
+            &bufs,
+            bytemuck::cast_slice(&pc),
+            (n_v_heads * head_dim).div_ceil(32),
+            1,
+            1,
+        );
     }
 
     pub fn gated_rms_norm(&mut self, x: &Buffer, w: &Buffer, z: &Buffer, out: &Buffer, n_heads: u32, head_dim: u32, eps: f32) {
@@ -850,6 +940,35 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// `hc_gate_mix_batch` plus fused Q8 quantization of the mixed rows into the q8 scratch
+    /// (same blocks/formulas as quantize_q8_mode, cache-seeded for the following matmuls).
+    /// Falls back to plain gate_mix when the int8 path cannot quantize this shape or Q256 is on.
+    pub fn hc_gate_mix_quant(&mut self, xn: &Buffer, gate: &Buffer, mixed: &Buffer, n: u32, hc: u32, batch: u32) {
+        let total = batch as u64 * n as u64;
+        let bytes = (total + total / 2).next_multiple_of(256);
+        if crate::select::prefill_q256() || !self.mmq || !n.is_multiple_of(32) || bytes > crate::select::Q8_SCRATCH_BYTES {
+            self.hc_gate_mix_batch(xn, gate, mixed, n, hc, batch);
+            return;
+        }
+        if self.q8_cursor + bytes > crate::select::Q8_SCRATCH_BYTES {
+            self.barrier();
+            self.q8_cursor = 0;
+        }
+        let q_off = self.q8_cursor;
+        self.q8_cursor += bytes;
+        let pc = [n, hc, q_off as u32, ((q_off + total) / 16) as u32];
+        let q8 = self.ctx.q8_scratch;
+        self.dispatch_raw(
+            &self.ctx.pipelines.hc_gate_mix_quant,
+            &[xn.buf, gate.buf, mixed.buf, q8, q8],
+            bytemuck::cast_slice(&pc),
+            n.div_ceil(256),
+            batch,
+            1,
+        );
+        self.q8_cache_put((mixed.buf, 0, n, batch, q_off));
+    }
+
     /// Qwen4 PLE gate: `g[t][s][:] = value[t][:] * sigmoid(signed-sqrt(dot(keyn, queryn) / sqrt(n)))` for `batch` tokens of `hc` streams.
     pub fn ple_gate(&mut self, keyn: &Buffer, queryn: &Buffer, value: &Buffer, g: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
@@ -895,28 +1014,24 @@ impl<'a> Recorder<'a> {
 
     pub fn hc_combine_batch(&mut self, res: &Buffer, block: &Buffer, inj: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        self.dispatch_raw(
-            &self.ctx.pipelines.hc_combine,
-            &[res.buf, block.buf, inj.buf],
-            bytemuck::cast_slice(&pc),
-            (n * hc).div_ceil(256),
-            batch,
-            1,
-        );
+        let (pipe, gx) = if n % 4 == 0 {
+            (&self.ctx.pipelines.hc_combine4, (n * hc / 4).div_ceil(256))
+        } else {
+            (&self.ctx.pipelines.hc_combine, (n * hc).div_ceil(256))
+        };
+        self.dispatch_raw(pipe, &[res.buf, block.buf, inj.buf], bytemuck::cast_slice(&pc), gx, batch, 1);
     }
 
     /// `hc_combine_batch` on the block `a + b` (the two expert outputs summed on the fly).
     #[allow(clippy::too_many_arguments)]
     pub fn hc_combine_add_batch(&mut self, res: &Buffer, a: &Buffer, b: &Buffer, inj: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        self.dispatch_raw(
-            &self.ctx.pipelines.hc_combine_add,
-            &[res.buf, a.buf, b.buf, inj.buf],
-            bytemuck::cast_slice(&pc),
-            (n * hc).div_ceil(256),
-            batch,
-            1,
-        );
+        let (pipe, gx) = if n % 4 == 0 {
+            (&self.ctx.pipelines.hc_combine_add4, (n * hc / 4).div_ceil(256))
+        } else {
+            (&self.ctx.pipelines.hc_combine_add, (n * hc).div_ceil(256))
+        };
+        self.dispatch_raw(pipe, &[res.buf, a.buf, b.buf, inj.buf], bytemuck::cast_slice(&pc), gx, batch, 1);
     }
 
     /// Gated per-head RMS norm with a sigmoid output gate (Qwen4); `gated_rms_norm` uses silu.
@@ -1010,29 +1125,45 @@ impl<'a> Recorder<'a> {
             n_heads * dim <= 1024 && n_heads <= 8,
             "idx_topk keeps q in 1024 floats of shared memory and at most 8 heads"
         );
-        let pc = [pos0, kpool, top, n_heads, dim, stride, wscale.to_bits()];
         // Scores first, spread over (tokens, 64-block tiles) so concurrent workgroups share
-        // pooled-key tiles in L2; the last token sees the most blocks.
-        let nv_max = (pos0 + batch) / kpool;
-        if nv_max > top {
+        // pooled-key tiles in L2; the last token sees the most blocks. The score buffer holds
+        // only idx_score_slice() token rows, so long batches loop over slices (tok_off in pc).
+        let slice = crate::select::idx_score_slice().max(1);
+        let mut base = 0u32;
+        while base < batch {
+            let len = slice.min(batch - base);
+            let pc = [pos0 + base, kpool, top, n_heads, dim, stride, wscale.to_bits(), base];
+            let nv_max = (pos0 + base + len) / kpool;
+            if nv_max > top {
+                // Register-q variant for the Qwen4 indexer shape (4 heads x 128 dims); same scores.
+                let score_pipe = if n_heads == 4 && dim == 128 && self.ctx.subgroup_size == 64 {
+                    &self.ctx.pipelines.idx_score4
+                } else {
+                    &self.ctx.pipelines.idx_score
+                };
+                self.dispatch_raw(
+                    score_pipe,
+                    &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
+                    bytemuck::cast_slice(&pc),
+                    len,
+                    nv_max.div_ceil(64),
+                    1,
+                );
+                self.dep_barrier();
+            }
             self.dispatch_raw(
-                &self.ctx.pipelines.idx_score,
+                &self.ctx.pipelines.idx_topk,
                 &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
                 bytemuck::cast_slice(&pc),
-                batch,
-                nv_max.div_ceil(64),
+                len,
+                1,
                 1,
             );
-            self.dep_barrier();
+            if base + len < batch {
+                self.dep_barrier();
+            }
+            base += len;
         }
-        self.dispatch_raw(
-            &self.ctx.pipelines.idx_topk,
-            &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
-            bytemuck::cast_slice(&pc),
-            batch,
-            1,
-            1,
-        );
     }
 
     pub fn split_qg(&mut self, qg: &Buffer, q: &Buffer, g: &Buffer, n_heads: u32, head_dim: u32) {

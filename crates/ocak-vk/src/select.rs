@@ -79,6 +79,8 @@ pub fn has_tiled_qmm(ty: WType) -> bool {
 /// Tile shape of qmm_tiled.comp (16*TM rows x 16*TN tokens); keep in sync with the shader defaults.
 pub(crate) const QMMT_BM: u32 = 64;
 pub(crate) const QMMT_BN: u32 = 128;
+/// Column tile of the dense int8 kernel (qmm_q8.comp TN=16).
+pub(crate) const QMMQ_BN: u32 = 256;
 /// Column tile of the grouped variant (16 * TN with -DGROUPED).
 pub(crate) const QMMG_BN: u32 = 32;
 /// Tokens per workgroup in mla_attn_prefill.comp (its TOKS).
@@ -100,6 +102,34 @@ pub(crate) fn qmvm_beats_qmv(ty: WType) -> bool {
 pub(crate) fn prefill_q256() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("OCAK_PREFILL_Q256").is_ok_and(|v| v != "0"))
+}
+
+/// Tokens per idx_score buffer slice (env OCAK_IDX_SLICE, default 512). The score scratch is
+/// sliced so its allocation stays ~67MB at any context instead of PB rows x all blocks
+/// (403MB at PB=3072/128K), which is what keeps experts resident through the 128K tier.
+pub fn idx_score_slice() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("OCAK_IDX_SLICE")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(|v| v.clamp(16, 16384))
+            .unwrap_or(512)
+    })
+}
+
+/// Chunkwise-parallel DeltaNet for large prefill batches (deltanet_chunk_128;
+/// env OCAK_DELTANET_CHUNK=1 enables). Reassociates the recurrence within a chunk.
+/// Measured: +1.3% prefill at 8K CLI but -0.6% pure daemon @64K, so off by default.
+pub(crate) fn deltanet_chunk() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OCAK_DELTANET_CHUNK").is_ok_and(|v| v != "0"))
+}
+
+/// Split-K target workgroup count for small-m tiled matmuls (env OCAK_QMM_SPLITK, default 160).
+pub(crate) fn qmm_splitk_target() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OCAK_QMM_SPLITK").ok().and_then(|s| s.parse().ok()).unwrap_or(160))
 }
 
 /// Smallest batch that uses the tiled prefill matmul (env `OCAK_QMMT_MIN`, default 32).

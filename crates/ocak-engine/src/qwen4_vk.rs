@@ -638,8 +638,11 @@ impl Qwen4VkExec {
                 // Non-Linux / non-amdgpu (e.g. Windows or NVIDIA/Intel Vulkan): sysfs telemetry is unavailable,
                 // so size the budget from Vulkan's DEVICE_LOCAL heap minus a 1.5 GiB OS/desktop reserve.
                 (Some(p), None) if vk_vram > 0 => {
-                    let free = vk_vram.saturating_sub(1536 << 20);
-                    let fixed = (512 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_vram;
+                    // 768 MiB desktop reserve + 256 MiB fixed margin: enough for the compositor on a
+                    // dedicated desktop GPU, and keeps every expert resident through the 128K tier
+                    // (the KV/indexer term below otherwise squeezes the budget under the expert total).
+                    let free = vk_vram.saturating_sub(768 << 20);
+                    let fixed = (256 << 20) + crate::qwen4_exec::Qwen4Mem::vision_reserve(&g) + p.min_resident() + mtp_vram;
                     let page = p.page_bytes;
                     Box::new(move |c| free.saturating_sub(fixed + (c as u64 / 16 + 1) * page))
                 }
@@ -899,7 +902,7 @@ impl Qwen4VkExec {
             cache_misses: z(1 + 2 * 32)?,
             idx_k: z(p * idx_dim.max(1))?,
             idx_q: z(p * idx_heads.max(1) * idx_dim.max(1))?,
-            idx_score: z(p * (cap / idx_kpool.max(1) + 8))?,
+            idx_score: z((ocak_vk::idx_score_slice() as usize) * (cap / idx_kpool.max(1) + 8))?,
             idx_ids: z(p * (idx_top_k / idx_kpool.max(1)).max(1))?,
             idx_cnt: z(p)?,
             top_ids: z(p * n_used)?,
@@ -1095,7 +1098,7 @@ impl Qwen4VkExec {
             regrow_mixer(&mut l.mixer)?;
         }
         regrow(&ctx, &mut self.b.pos3_all, ((new_cap + self.pb) * 12) as u64, true)?;
-        self.b.idx_score = zeros(&ctx, self.pb * (new_cap / kpool + 8))?;
+        self.b.idx_score = zeros(&ctx, (ocak_vk::idx_score_slice() as usize).min(self.pb) * (new_cap / kpool + 8))?;
         let pt: Vec<u32> = (0..new_pages as u32).collect();
         let pt_buf = ctx.create_device_buffer((new_pages * 4).max(16)).map_err(be)?;
         ctx.upload(&pt_buf, 0, bytemuck::cast_slice(&pt)).map_err(be)?;
@@ -1623,7 +1626,7 @@ impl Qwen4VkExec {
         let (eps, _) = self.cpu.eps_base();
         let b = &self.b;
         let (nn, st) = (n as u32, streams as u32);
-        rec.rms_norm_groups_io(&b.res, 0, st * nn, &hc.norm, 0, &b.xn, 0, st * nn, nn, eps, bt, st);
+        rec.rms_norm_groups_quant_io(&b.res, 0, st * nn, &hc.norm, 0, &b.xn, 0, st * nn, nn, eps, bt, st);
         rec.barrier();
         Self::mm(rec, &hc.down, 0, hc.down.m, &b.xn, &b.li, bt);
         rec.barrier();
@@ -1632,7 +1635,7 @@ impl Qwen4VkExec {
         rec.barrier();
         Self::mm(rec, &hc.up, 0, hc.up.m, &b.lo, &b.gate, bt);
         rec.barrier();
-        rec.hc_gate_mix_batch(&b.xn, &b.gate, &b.mixed, nn, st, bt);
+        rec.hc_gate_mix_quant(&b.xn, &b.gate, &b.mixed, nn, st, bt);
         rec.barrier();
     }
 

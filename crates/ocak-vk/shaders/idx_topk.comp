@@ -21,6 +21,7 @@ layout(push_constant) uniform PC {
     uint dim;
     uint stride;   // scores per token
     float wscale;
+    uint tok_off;    // first token of this slice within the chunk (score buffer is slice-local)
 } pc;
 shared uint hist[256];
 shared uint scan_gt[256];
@@ -40,12 +41,31 @@ void main() {
     uint b0 = gl_WorkGroupID.y * SCORE_BLOCKS;
     if (nv <= pc.top || b0 >= nv) return;
     uint b1 = min(b0 + SCORE_BLOCKS, nv);
-    uint qbase = t * pc.n_heads * pc.dim;
+    uint qbase = (pc.tok_off + t) * pc.n_heads * pc.dim;
+    uint lane = gl_SubgroupInvocationID;
+#ifdef NH4
+    // n_heads==4, dim==128 and 64-wide subgroups guaranteed by dispatch. This lane's q slice
+    // (k = lane+64j) stays in registers across all blocks instead of re-reading shared memory per
+    // block; the per-lane k order and subgroup reductions are unchanged, so scores are bit-identical.
+    float qreg[4][2];
+    for (uint h = 0u; h < 4u; h++)
+        for (uint j = 0u; j < 2u; j++)
+            qreg[h][j] = q[qbase + h * 128u + lane + 64u * j];
+    for (uint b = b0 + gl_SubgroupID; b < b1; b += gl_NumSubgroups) {
+        float p0 = pooled[b * 128u + lane];
+        float p1 = pooled[b * 128u + lane + 64u];
+        float s = 0.0;
+        for (uint h = 0u; h < 4u; h++) {
+            float part = qreg[h][0] * p0 + qreg[h][1] * p1;
+            s += max(subgroupAdd(part), 0.0) * pc.wscale;
+        }
+        if (lane == 0u) score[t * pc.stride + b] = s;
+    }
+#else
     for (uint i = tid; i < pc.n_heads * pc.dim; i += 256u) sq[i] = q[qbase + i];
     barrier();
     // One subgroup per block: the lanes read the block's pooled key coalesced and the per-head dot products are
     // subgroup sums.
-    uint lane = gl_SubgroupInvocationID;
     for (uint b = b0 + gl_SubgroupID; b < b1; b += gl_NumSubgroups) {
         float part[8];
         for (uint h = 0u; h < 8u; h++) part[h] = 0.0;
@@ -59,6 +79,7 @@ void main() {
             if (h < pc.n_heads) s += max(subgroupAdd(part[h]), 0.0) * pc.wscale;
         if (lane == 0u) score[t * pc.stride + b] = s;
     }
+#endif
 }
 #else
 void main() {
@@ -67,8 +88,8 @@ void main() {
     uint r = pc.pos0 + t;
     uint nv = (r + 1u) / pc.kpool;
     if (nv <= pc.top) {
-        for (uint i = tid; i < nv; i += 256u) ids[t * pc.top + i] = i;
-        if (tid == 0u) cnt[t] = nv;
+        for (uint i = tid; i < nv; i += 256u) ids[(pc.tok_off + t) * pc.top + i] = i;
+        if (tid == 0u) cnt[pc.tok_off + t] = nv;
         return;
     }
     // The `top`-th largest score (bits; scores are >= 0 so the order matches the float order) by an 8-bit radix select:
@@ -135,14 +156,14 @@ void main() {
     for (uint b = b0; b < b1; b++) {
         uint kb = floatBitsToUint(score[t * pc.stride + b]);
         if (kb > key) {
-            ids[t * pc.top + gslot] = b;
+            ids[(pc.tok_off + t) * pc.top + gslot] = b;
             gslot++;
         } else if (kb == key && eq_taken < quota) {
-            ids[t * pc.top + eslot] = b;
+            ids[(pc.tok_off + t) * pc.top + eslot] = b;
             eslot++;
             eq_taken++;
         }
     }
-    if (tid == 0u) cnt[t] = pc.top;
+    if (tid == 0u) cnt[pc.tok_off + t] = pc.top;
 }
 #endif

@@ -391,14 +391,12 @@ impl<'a> Recorder<'a> {
         batch: u32,
     ) {
         let pc = [off_u32(a_off), off_u32(b_off), n, slot_base, count, overwrite as u32];
-        self.dispatch_raw(
-            &self.ctx.pipelines.add_scaled_id,
-            &[a.buf, b.buf, weights.buf],
-            bytemuck::cast_slice(&pc),
-            n.div_ceil(256),
-            batch,
-            1,
-        );
+        let (pipe, gx) = if n % 4 == 0 && a_off % 16 == 0 && b_off % 16 == 0 {
+            (&self.ctx.pipelines.add_scaled_id4, (n / 4).div_ceil(256))
+        } else {
+            (&self.ctx.pipelines.add_scaled_id, n.div_ceil(256))
+        };
+        self.dispatch_raw(pipe, &[a.buf, b.buf, weights.buf], bytemuck::cast_slice(&pc), gx, batch, 1);
     }
 
     pub fn add_scaled_id_batch(
@@ -414,14 +412,12 @@ impl<'a> Recorder<'a> {
         overwrite: bool,
     ) {
         let pc = [off_u32(a_off), off_u32(b_off), n, slot_base, count, overwrite as u32];
-        self.dispatch_raw(
-            &self.ctx.pipelines.add_scaled_id,
-            &[a.buf, b.buf, weights.buf],
-            bytemuck::cast_slice(&pc),
-            n.div_ceil(256),
-            1,
-            1,
-        );
+        let (pipe, gx) = if n % 4 == 0 && a_off % 16 == 0 && b_off % 16 == 0 {
+            (&self.ctx.pipelines.add_scaled_id4, (n / 4).div_ceil(256))
+        } else {
+            (&self.ctx.pipelines.add_scaled_id, n.div_ceil(256))
+        };
+        self.dispatch_raw(pipe, &[a.buf, b.buf, weights.buf], bytemuck::cast_slice(&pc), gx, 1, 1);
     }
 
     pub fn qmv_nvfp4_id(

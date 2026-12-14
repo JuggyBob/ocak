@@ -313,12 +313,13 @@ impl<'a> Recorder<'a> {
         };
         let n = batch as u64 * k as u64;
         let q8 = self.ctx.q8_scratch;
-        let (gx, gy) = (m.div_ceil(QMMT_BM), batch.div_ceil(QMMT_BN));
+        let (gx, gy) = (m.div_ceil(QMMT_BM), batch.div_ceil(if matches!(ty, WType::Q4K | WType::Q5K | WType::Q2K) { QMMT_BN } else { QMMQ_BN }));
         let kblocks = k / 32;
         // Small m (e.g. 48-row gate projections, 1024-row KV projections) gives too few
         // workgroups: split the K blocks across workgroup z and sum the partials.
-        let splits = if gx * gy < 160 {
-            (160 / (gx * gy)).min(kblocks / 32).min(32)
+        let target = crate::select::qmm_splitk_target();
+        let splits = if gx * gy < target {
+            (target / (gx * gy)).min(kblocks / 32).min(32)
         } else {
             1
         };
