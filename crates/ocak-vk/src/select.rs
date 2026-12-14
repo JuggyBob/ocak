@@ -104,8 +104,8 @@ pub(crate) fn prefill_q256() -> bool {
     *V.get_or_init(|| std::env::var("OCAK_PREFILL_Q256").is_ok_and(|v| v != "0"))
 }
 
-/// Tokens per idx_score buffer slice (env OCAK_IDX_SLICE, default 512). The score scratch is
-/// sliced so its allocation stays ~67MB at any context instead of PB rows x all blocks
+/// Tokens per idx_score buffer slice (env OCAK_IDX_SLICE, default 128). The score scratch is
+/// sliced so its allocation stays ~17MB at any context instead of PB rows x all blocks
 /// (403MB at PB=3072/128K), which is what keeps experts resident through the 128K tier.
 pub fn idx_score_slice() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -114,7 +114,7 @@ pub fn idx_score_slice() -> u32 {
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
             .map(|v| v.clamp(16, 16384))
-            .unwrap_or(512)
+            .unwrap_or(128)
     })
 }
 

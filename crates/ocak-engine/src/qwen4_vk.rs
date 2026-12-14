@@ -1083,17 +1083,22 @@ impl Qwen4VkExec {
             match self.replan(budget).and_then(|()| self.resize_buffers(new_cap)) {
                 Ok(()) => break Ok(()),
                 Err(e) => {
-                    if attempt >= 5 {
+                    if attempt >= 7 {
                         break Err(e);
                     }
                     attempt += 1;
-                    if attempt == 1 && !saved_cache_off {
+                    if attempt == 1 {
+                        // Retry the same plan once: a failed resize may have freed partial
+                        // allocations that now coalesce into a usable block.
+                        eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying same expert budget {} MiB", budget >> 20);
+                    } else if attempt == 2 && !saved_cache_off {
                         self.gs.pi.cache_off = true;
                         budget = budget.min(total_experts.saturating_sub(256 << 20));
+                        eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying partial-resident with expert budget {} MiB (cache_off={})", budget >> 20, self.gs.pi.cache_off);
                     } else {
                         budget = budget.saturating_sub(256 << 20);
+                        eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying with expert budget {} MiB (cache_off={})", budget >> 20, self.gs.pi.cache_off);
                     }
-                    eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying with expert budget {} MiB (cache_off={})", budget >> 20, self.gs.pi.cache_off);
                 }
             }
         };
