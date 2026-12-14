@@ -857,7 +857,13 @@ impl<'a> Recorder<'a> {
         let pc = [n_k_heads, n_v_heads, head_dim, eps.to_bits(), batch];
         let bufs = [qkv.buf, alpha.buf, beta.buf, dt_bias.buf, ssm_a.buf, state.buf, out.buf];
         // 32 state rows (8-lane clusters) per 256-thread workgroup.
-        let pipe = if head_dim == 128 { &self.ctx.pipelines.deltanet_step_128 } else { &self.ctx.pipelines.deltanet_step };
+        let pipe = if head_dim == 128 && batch >= 256 && crate::select::deltanet_chunk() {
+            &self.ctx.pipelines.deltanet_chunk_128
+        } else if head_dim == 128 {
+            &self.ctx.pipelines.deltanet_step_128
+        } else {
+            &self.ctx.pipelines.deltanet_step
+        };
         self.dispatch_raw(
             pipe,
             &bufs,

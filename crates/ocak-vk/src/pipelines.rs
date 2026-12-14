@@ -68,6 +68,7 @@ pub(crate) struct Pipelines {
     pub(crate) ssm_conv_silu_d3: PipelineBundle,
     pub(crate) deltanet_step: PipelineBundle,
     pub(crate) deltanet_step_128: PipelineBundle,
+    pub(crate) deltanet_chunk_128: PipelineBundle,
     pub(crate) deltanet_step_tok: PipelineBundle,
     pub(crate) gated_rms_norm: PipelineBundle,
     pub(crate) gated_rms_norm_sig: PipelineBundle,
@@ -218,6 +219,7 @@ impl Pipelines {
             &self.ssm_conv_silu_d3,
             &self.deltanet_step,
             &self.deltanet_step_128,
+            &self.deltanet_chunk_128,
             &self.deltanet_step_tok,
             &self.gated_rms_norm,
             &self.gated_rms_norm_sig,
@@ -505,6 +507,12 @@ impl Pipelines {
             deltanet_step_128: bp(
                 include_bytes!(concat!(env!("OUT_DIR"), "/deltanet_step_128.spv")),
                 "deltanet_step_128",
+                7,
+                20,
+            )?,
+            deltanet_chunk_128: bp(
+                include_bytes!(concat!(env!("OUT_DIR"), "/deltanet_chunk_128.spv")),
+                "deltanet_chunk_128",
                 7,
                 20,
             )?,

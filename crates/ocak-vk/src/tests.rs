@@ -423,6 +423,56 @@ fn vk_recurrent_batch_matches_cpu() {
     for i in 0..st.len() {
         assert!((st[i] - st_gpu[i]).abs() < 1e-3, "deltanet state[{i}]");
     }
+
+    // Chunkwise path (batch >= 256): same CPU reference, nt crosses several CH chunks plus a tail.
+    let nt2 = 300usize;
+    let cc2 = (2 * nkh + nvh) * hd;
+    let qkv2: Vec<f32> = (0..nt2 * cc2).map(|_| rng.f()).collect();
+    let alpha2: Vec<f32> = (0..nt2 * nvh).map(|_| rng.f()).collect();
+    let beta2: Vec<f32> = (0..nt2 * nvh).map(|_| rng.f()).collect();
+    let st0b: Vec<f32> = (0..nvh * hd * hd).map(|_| rng.f() * 0.1).collect();
+    let mut st2 = st0b.clone();
+    let mut o_cpu2 = vec![0f32; nt2 * nvh * hd];
+    for t in 0..nt2 {
+        ocak_cpu::ops::deltanet_step(
+            &qkv2[t * cc2..(t + 1) * cc2],
+            &alpha2[t * nvh..(t + 1) * nvh],
+            &beta2[t * nvh..(t + 1) * nvh],
+            &dt_bias,
+            &ssm_a,
+            &mut st2,
+            &mut o_cpu2[t * nvh * hd..(t + 1) * nvh * hd],
+            nkh,
+            nvh,
+            hd,
+            1e-6,
+        );
+    }
+    let (b2_qkv, b2_al, b2_bt, b2_st) = (up(&qkv2), up(&alpha2), up(&beta2), up(&st0b));
+    let b2_o = c.create_device_buffer((nt2 * nvh * hd * 4) as u64).unwrap();
+    let mut rec = c.begin();
+    rec.deltanet_step_batch(
+        &b2_qkv, &b2_al, &b2_bt, &b_dt, &b_sa, &b2_st, &b2_o, nkh as u32, nvh as u32, hd as u32, 1e-6, nt2 as u32,
+    );
+    rec.finish_and_wait().unwrap();
+    let mut o_gpu2 = vec![0f32; o_cpu2.len()];
+    c.download(&b2_o, 0, bytemuck::cast_slice_mut(&mut o_gpu2)).unwrap();
+    let mut maxd = 0f32;
+    for i in 0..o_cpu2.len() {
+        maxd = maxd.max((o_cpu2[i] - o_gpu2[i]).abs());
+        assert!(
+            (o_cpu2[i] - o_gpu2[i]).abs() < 1e-3,
+            "deltanet chunk[{i}]: cpu={} gpu={}",
+            o_cpu2[i],
+            o_gpu2[i]
+        );
+    }
+    eprintln!("deltanet chunk nt=300 max out diff {maxd:.2e}");
+    let mut st_gpu2 = vec![0f32; st2.len()];
+    c.download(&b2_st, 0, bytemuck::cast_slice_mut(&mut st_gpu2)).unwrap();
+    for i in 0..st2.len() {
+        assert!((st2[i] - st_gpu2[i]).abs() < 1e-3, "deltanet chunk state[{i}]");
+    }
 }
 
 #[test]

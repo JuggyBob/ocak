@@ -104,6 +104,14 @@ pub(crate) fn prefill_q256() -> bool {
     *V.get_or_init(|| std::env::var("OCAK_PREFILL_Q256").is_ok_and(|v| v != "0"))
 }
 
+/// Chunkwise-parallel DeltaNet for large prefill batches (deltanet_chunk_128;
+/// env OCAK_DELTANET_CHUNK=1 enables). Reassociates the recurrence within a chunk.
+/// Measured: +1.3% prefill at 8K CLI but -0.6% pure daemon @64K, so off by default.
+pub(crate) fn deltanet_chunk() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OCAK_DELTANET_CHUNK").is_ok_and(|v| v != "0"))
+}
+
 /// Split-K target workgroup count for small-m tiled matmuls (env OCAK_QMM_SPLITK, default 160).
 pub(crate) fn qmm_splitk_target() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
