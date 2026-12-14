@@ -1124,8 +1124,14 @@ impl<'a> Recorder<'a> {
         // pooled-key tiles in L2; the last token sees the most blocks.
         let nv_max = (pos0 + batch) / kpool;
         if nv_max > top {
+            // Register-q variant for the Qwen4 indexer shape (4 heads x 128 dims); same scores.
+            let score_pipe = if n_heads == 4 && dim == 128 && self.ctx.subgroup_size == 64 {
+                &self.ctx.pipelines.idx_score4
+            } else {
+                &self.ctx.pipelines.idx_score
+            };
             self.dispatch_raw(
-                &self.ctx.pipelines.idx_score,
+                score_pipe,
                 &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
                 bytemuck::cast_slice(&pc),
                 batch,

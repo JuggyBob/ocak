@@ -41,11 +41,30 @@ void main() {
     if (nv <= pc.top || b0 >= nv) return;
     uint b1 = min(b0 + SCORE_BLOCKS, nv);
     uint qbase = t * pc.n_heads * pc.dim;
+    uint lane = gl_SubgroupInvocationID;
+#ifdef NH4
+    // n_heads==4, dim==128 and 64-wide subgroups guaranteed by dispatch. This lane's q slice
+    // (k = lane+64j) stays in registers across all blocks instead of re-reading shared memory per
+    // block; the per-lane k order and subgroup reductions are unchanged, so scores are bit-identical.
+    float qreg[4][2];
+    for (uint h = 0u; h < 4u; h++)
+        for (uint j = 0u; j < 2u; j++)
+            qreg[h][j] = q[qbase + h * 128u + lane + 64u * j];
+    for (uint b = b0 + gl_SubgroupID; b < b1; b += gl_NumSubgroups) {
+        float p0 = pooled[b * 128u + lane];
+        float p1 = pooled[b * 128u + lane + 64u];
+        float s = 0.0;
+        for (uint h = 0u; h < 4u; h++) {
+            float part = qreg[h][0] * p0 + qreg[h][1] * p1;
+            s += max(subgroupAdd(part), 0.0) * pc.wscale;
+        }
+        if (lane == 0u) score[t * pc.stride + b] = s;
+    }
+#else
     for (uint i = tid; i < pc.n_heads * pc.dim; i += 256u) sq[i] = q[qbase + i];
     barrier();
     // One subgroup per block: the lanes read the block's pooled key coalesced and the per-head dot products are
     // subgroup sums.
-    uint lane = gl_SubgroupInvocationID;
     for (uint b = b0 + gl_SubgroupID; b < b1; b += gl_NumSubgroups) {
         float part[8];
         for (uint h = 0u; h < 8u; h++) part[h] = 0.0;
@@ -59,6 +78,7 @@ void main() {
             if (h < pc.n_heads) s += max(subgroupAdd(part[h]), 0.0) * pc.wscale;
         if (lane == 0u) score[t * pc.stride + b] = s;
     }
+#endif
 }
 #else
 void main() {
