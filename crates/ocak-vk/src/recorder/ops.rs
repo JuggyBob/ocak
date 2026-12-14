@@ -688,8 +688,9 @@ impl<'a> Recorder<'a> {
         );
         let (sb, sn) = snap.map_or((out.buf, 0), |(b, n)| (b.buf, n));
         let pc = [channels, k_conv, batch, sn];
+        let pipe = if k_conv == 4 { &self.ctx.pipelines.ssm_conv_silu_d3 } else { &self.ctx.pipelines.ssm_conv_silu };
         self.dispatch_raw(
-            &self.ctx.pipelines.ssm_conv_silu,
+            pipe,
             &[x.buf, cw.buf, state.buf, out.buf, sb],
             bytemuck::cast_slice(&pc),
             channels.div_ceil(256),
@@ -775,8 +776,9 @@ impl<'a> Recorder<'a> {
         let pc = [n_k_heads, n_v_heads, head_dim, eps.to_bits(), batch];
         let bufs = [qkv.buf, alpha.buf, beta.buf, dt_bias.buf, ssm_a.buf, state.buf, out.buf];
         // 32 state rows (8-lane clusters) per 256-thread workgroup.
+        let pipe = if head_dim == 128 { &self.ctx.pipelines.deltanet_step_128 } else { &self.ctx.pipelines.deltanet_step };
         self.dispatch_raw(
-            &self.ctx.pipelines.deltanet_step,
+            pipe,
             &bufs,
             bytemuck::cast_slice(&pc),
             (n_v_heads * head_dim).div_ceil(32),
@@ -837,7 +839,7 @@ impl<'a> Recorder<'a> {
 
     pub fn hc_gate_mix_batch(&mut self, xn: &Buffer, gate: &Buffer, mixed: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        self.dispatch_raw(
+                self.dispatch_raw(
             &self.ctx.pipelines.hc_gate_mix,
             &[xn.buf, gate.buf, mixed.buf],
             bytemuck::cast_slice(&pc),

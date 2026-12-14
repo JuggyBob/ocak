@@ -14,7 +14,11 @@ layout(push_constant) uniform PC { uint channels; uint k_conv; uint batch; uint 
 void main() {
     uint ch = gl_GlobalInvocationID.x;
     if (ch >= pc.channels) return;
+#ifdef DCONV3
+    uint d_conv = 3u;
+#else
     uint d_conv = pc.k_conv - 1u;
+#endif
     uint sb = ch * d_conv;
     uint wb = ch * pc.k_conv;
     float h[MAXD];
