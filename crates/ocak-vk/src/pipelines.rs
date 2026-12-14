@@ -548,9 +548,9 @@ impl Pipelines {
                 8,
             )?,
             idx_pool: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_pool.spv")), "idx_pool", 4, 36)?,
-            idx_topk: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_topk.spv")), "idx_topk", 5, 28)?,
-            idx_score: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_score.spv")), "idx_score", 5, 28)?,
-            idx_score4: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_score4.spv")), "idx_score4", 5, 28)?,
+            idx_topk: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_topk.spv")), "idx_topk", 5, 32)?,
+            idx_score: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_score.spv")), "idx_score", 5, 32)?,
+            idx_score4: bp(include_bytes!(concat!(env!("OUT_DIR"), "/idx_score4.spv")), "idx_score4", 5, 32)?,
             attn_sparse: bp(kv_spv!("attn_sparse"), "attn_sparse", 7, 40)?,
             gated_rms_norm: bp(
                 include_bytes!(concat!(env!("OUT_DIR"), "/gated_rms_norm.spv")),

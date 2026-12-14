@@ -1336,14 +1336,25 @@ impl Qwen4Mem {
                 page += raw_page_bytes;
             }
             page += n_full * (blocks * idx_dim * 4);
-            // The indexer's score scratch: one row of blocks per prefill-batch token.
-            page += prefill_batch as u64 * blocks * 4;
+            // The indexer's score scratch: one row of blocks per idx_score_slice() token
+            // (the buffer is sliced; see ocak_vk::idx_score_slice).
+            let slice = {
+                #[cfg(feature = "vulkan")]
+                {
+                    ocak_vk::idx_score_slice() as usize
+                }
+                #[cfg(not(feature = "vulkan"))]
+                {
+                    512usize
+                }
+            };
+            page += (prefill_batch.min(slice) as u64) * blocks * 4;
         }
         Some(Self {
             dense,
             experts,
             expert_layer,
-            scratch: 1248 << 20, // PB=3072: activation BuFs scale with PB (416 MiB reserve at PB=1024, minus the 184 MiB aliased scratch no longer allocates)
+            scratch: (1248u64 << 20) * prefill_batch as u64 / 3072, // activation BuFs scale with PB (1248 MiB at PB=3072, 832 MiB at PB=2048)
             page_bytes: page,
             raw_page_bytes,
             kv_buffer_page_bytes,

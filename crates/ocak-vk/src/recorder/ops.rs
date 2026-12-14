@@ -1121,35 +1121,45 @@ impl<'a> Recorder<'a> {
             n_heads * dim <= 1024 && n_heads <= 8,
             "idx_topk keeps q in 1024 floats of shared memory and at most 8 heads"
         );
-        let pc = [pos0, kpool, top, n_heads, dim, stride, wscale.to_bits()];
         // Scores first, spread over (tokens, 64-block tiles) so concurrent workgroups share
-        // pooled-key tiles in L2; the last token sees the most blocks.
-        let nv_max = (pos0 + batch) / kpool;
-        if nv_max > top {
-            // Register-q variant for the Qwen4 indexer shape (4 heads x 128 dims); same scores.
-            let score_pipe = if n_heads == 4 && dim == 128 && self.ctx.subgroup_size == 64 {
-                &self.ctx.pipelines.idx_score4
-            } else {
-                &self.ctx.pipelines.idx_score
-            };
+        // pooled-key tiles in L2; the last token sees the most blocks. The score buffer holds
+        // only idx_score_slice() token rows, so long batches loop over slices (tok_off in pc).
+        let slice = crate::select::idx_score_slice().max(1);
+        let mut base = 0u32;
+        while base < batch {
+            let len = slice.min(batch - base);
+            let pc = [pos0 + base, kpool, top, n_heads, dim, stride, wscale.to_bits(), base];
+            let nv_max = (pos0 + base + len) / kpool;
+            if nv_max > top {
+                // Register-q variant for the Qwen4 indexer shape (4 heads x 128 dims); same scores.
+                let score_pipe = if n_heads == 4 && dim == 128 && self.ctx.subgroup_size == 64 {
+                    &self.ctx.pipelines.idx_score4
+                } else {
+                    &self.ctx.pipelines.idx_score
+                };
+                self.dispatch_raw(
+                    score_pipe,
+                    &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
+                    bytemuck::cast_slice(&pc),
+                    len,
+                    nv_max.div_ceil(64),
+                    1,
+                );
+                self.dep_barrier();
+            }
             self.dispatch_raw(
-                score_pipe,
+                &self.ctx.pipelines.idx_topk,
                 &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
                 bytemuck::cast_slice(&pc),
-                batch,
-                nv_max.div_ceil(64),
+                len,
+                1,
                 1,
             );
-            self.dep_barrier();
+            if base + len < batch {
+                self.dep_barrier();
+            }
+            base += len;
         }
-        self.dispatch_raw(
-            &self.ctx.pipelines.idx_topk,
-            &[q.buf, pooled.buf, score.buf, ids.buf, cnt.buf],
-            bytemuck::cast_slice(&pc),
-            batch,
-            1,
-            1,
-        );
     }
 
     pub fn split_qg(&mut self, qg: &Buffer, q: &Buffer, g: &Buffer, n_heads: u32, head_dim: u32) {

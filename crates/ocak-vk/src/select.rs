@@ -104,6 +104,20 @@ pub(crate) fn prefill_q256() -> bool {
     *V.get_or_init(|| std::env::var("OCAK_PREFILL_Q256").is_ok_and(|v| v != "0"))
 }
 
+/// Tokens per idx_score buffer slice (env OCAK_IDX_SLICE, default 512). The score scratch is
+/// sliced so its allocation stays ~67MB at any context instead of PB rows x all blocks
+/// (403MB at PB=3072/128K), which is what keeps experts resident through the 128K tier.
+pub fn idx_score_slice() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("OCAK_IDX_SLICE")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(|v| v.clamp(16, 16384))
+            .unwrap_or(512)
+    })
+}
+
 /// Chunkwise-parallel DeltaNet for large prefill batches (deltanet_chunk_128;
 /// env OCAK_DELTANET_CHUNK=1 enables). Reassociates the recurrence within a chunk.
 /// Measured: +1.3% prefill at 8K CLI but -0.6% pure daemon @64K, so off by default.
