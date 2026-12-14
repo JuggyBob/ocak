@@ -49,5 +49,5 @@ pub(crate) static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 /// Prefill chunk (tokens) of the Qwen4 Vulkan executor, shared with the engine's VRAM planning.
 pub(crate) fn qwen4_vk_batch() -> usize {
-    1024
+    2048
 }

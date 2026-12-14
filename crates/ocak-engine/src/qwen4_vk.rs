@@ -10,8 +10,8 @@ use ocak_vk::{Buffer, VkContext, WType};
 use std::sync::Arc;
 
 /// Tokens per prefill chunk (batch size of the batched kernels).
-const PB: usize = 1024;
-const _: () = assert!(PB == 1024, "keep crate::qwen4_vk_batch() in step with PB");
+const PB: usize = 2048;
+const _: () = assert!(PB == 2048, "keep crate::qwen4_vk_batch() in step with PB");
 
 /// Records with deferred barriers (OCAK_QWEN4_DEFER=0 turns them off): a dispatch is followed by a barrier only where
 /// the recording asks for one, so independent work in one phase (the down experts' cache fill next to the gate/up
