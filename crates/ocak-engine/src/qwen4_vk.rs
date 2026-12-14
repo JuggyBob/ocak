@@ -1069,26 +1069,36 @@ impl Qwen4VkExec {
             }
         }
         // First try the planned budget (experts resident when it fits). If the physical
-        // allocations do not fit (e.g. a vision projector is present but its encoder is
-        // not loaded yet), step the expert budget down in 512MiB increments and retry
-        // instead of failing the request: text keeps serving (resident when the fit
-        // allows, partially demoted when it does not), never a hard 500 from grow().
+        // allocations do not fit, retry with a partial-resident plan: cache_off forces
+        // first-fit placement (layers resident in order until the budget is spent, the
+        // rest host-streamed without cache), which frees VRAM a layer at a time while
+        // keeping almost every layer resident - instead of the cached plan's cliff to
+        // zero resident. Budget steps down 256MiB from just under the expert total.
         // regrow() is idempotent at equal sizes, so retries after a partial resize converge.
         let mut budget = (self.gs.budget)(new_cap);
+        let total_experts: u64 = self.gs.pi.lbytes.iter().sum();
+        let saved_cache_off = self.gs.pi.cache_off;
         let mut attempt = 0;
-        loop {
+        let result = loop {
             match self.replan(budget).and_then(|()| self.resize_buffers(new_cap)) {
-                Ok(()) => break,
+                Ok(()) => break Ok(()),
                 Err(e) => {
-                    if attempt >= 4 {
-                        return Err(e);
+                    if attempt >= 5 {
+                        break Err(e);
                     }
                     attempt += 1;
-                    budget = budget.saturating_sub(512 << 20);
-                    eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying with expert budget {} MiB", budget >> 20);
+                    if attempt == 1 && !saved_cache_off {
+                        self.gs.pi.cache_off = true;
+                        budget = budget.min(total_experts.saturating_sub(256 << 20));
+                    } else {
+                        budget = budget.saturating_sub(256 << 20);
+                    }
+                    eprintln!("ocak: grow to {new_cap} tokens did not fit VRAM (attempt {attempt}); retrying with expert budget {} MiB (cache_off={})", budget >> 20, self.gs.pi.cache_off);
                 }
             }
-        }
+        };
+        self.gs.pi.cache_off = saved_cache_off;
+        result?;
         self.cap = new_cap;
         self.log_capacity(old_cap, t0);
         Ok(())
