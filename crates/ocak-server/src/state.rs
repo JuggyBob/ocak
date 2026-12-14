@@ -553,6 +553,7 @@ impl AppState {
     }
 
     pub(crate) async fn sleep_model_locked(&self, id: &str) {
+        let mut unloaded = false;
         {
             let mut nat = self.native.lock().await;
             if nat.as_ref().map(|a| a.id.as_str()) == Some(id) {
@@ -566,6 +567,7 @@ impl AppState {
                         drop(a); // Drop VkExec -> vkDestroyDevice -> releases RX 6700 XT clocks
                     })
                     .await;
+                    unloaded = true;
                 }
                 *self.active_meta.write().unwrap() = None;
                 self.active_max_ctx.store(0, Ordering::Relaxed);
@@ -577,6 +579,7 @@ impl AppState {
             if asr.as_ref().map(|(aid, _)| aid.as_str()) == Some(id) {
                 if let Some(old) = asr.take() {
                     let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+                    unloaded = true;
                 }
             }
         }
@@ -585,6 +588,7 @@ impl AppState {
             if aud.as_ref().map(|(aid, _)| aid.as_str()) == Some(id) {
                 if let Some(old) = aud.take() {
                     let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+                    unloaded = true;
                 }
             }
         }
@@ -594,8 +598,14 @@ impl AppState {
             if vis.as_ref().map(|(vid, _)| vid.as_str()) == Some(id) {
                 if let Some(old) = vis.take() {
                     let _ = tokio::task::spawn_blocking(move || drop(old)).await;
+                    unloaded = true;
                 }
             }
+        }
+        if unloaded {
+            // Return freed glibc per-thread arena pages to the OS after model teardown so
+            // repeated model swaps do not retain multi-GB fragmented RSS.
+            trim_glibc_heap().await;
         }
         let handle = self.bridges.lock().await.remove(id);
         if let Some(mut h) = handle {
@@ -1021,6 +1031,14 @@ impl AppState {
     pub(crate) fn cache_engine_status(&self, id: &str, e: &NativeEngine) {
         *self.active_status_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(engine_status(id, e));
     }
+}
+
+async fn trim_glibc_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let _ = tokio::task::spawn_blocking(|| unsafe {
+        libc::malloc_trim(0);
+    })
+    .await;
 }
 
 #[derive(Debug, Clone, Serialize)]
