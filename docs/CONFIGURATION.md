@@ -123,6 +123,10 @@ Defaults are tuned on an RX 6700 XT; these exist mainly for experiments
 | `OCAK_MMQ=0` | on | Disable the int8 prefill matmuls (use fp16 tiles). |
 | `OCAK_QMV_INT8=0` | on | Disable the int8 decode matvecs. |
 | `OCAK_QMMT_MIN` | 32 | Smallest batch that uses tiled matmuls. |
+| `OCAK_QMM_TN16` | auto (RDNA3+) | Dense int8 prefill GEMM tile width for non-`HAS_MIN` formats: `1` uses wider `TN=16` (`BN=256`, faster on AMD RDNA3/4), `0` keeps `TN=8` (`BN=128`, avoids VGPR spills on RDNA2). |
+| `OCAK_QMM_SPLITK` | 160 | Split-K workgroup target for small-`m` tiled int8 matmuls. |
+| `OCAK_IDX_SLICE` | 512 | Qwen4 `idx_score` scratch slice size in token rows (clamped `16..=16384`), bounding long-context score scratch to ~67 MiB at 128k. |
+| `OCAK_DELTANET_CHUNK=1` | off | Enable chunkwise-parallel DeltaNet (`deltanet_chunk_128`) for large prefill batches (`batch >= 256`, `head_dim == 128`, no snapshots). |
 | `OCAK_ATTN_SPLIT_MIN` | 128 | Context length from which decode attention is split across workgroups. |
 | `OCAK_ATTN_SPLIT_CHUNK` | 64 | Minimum tokens per split (per-head kernel). |
 | `OCAK_ATTN_GQA=0` | on | Disable the grouped-query split attention kernel (head_dim up to 512; Gemma 4 global layers use a 4-head, 512-wide build). |
@@ -141,7 +145,8 @@ Defaults are tuned on an RX 6700 XT; these exist mainly for experiments
 | `OCAK_HIP_SMALL_BATCH=N` | Prefill chunks of 9..N tokens run their matmuls as groups of 8-row matvecs instead of a 128-token tile (default 31; `0` disables). 11-token prompts prefill 2.2x faster, 15-token ones on a 27B IQ model 3.1x. |
 | `OCAK_EMBD_VRAM=1` | HIP and Vulkan: keep a large untied `token_embd.weight` and Gemma 4's `per_layer_token_embd.weight` in VRAM. By default they live in host-visible memory (they are only gathered, one row per token): frees 400-550 MiB on 9B-27B Qwen models and ~1.8 GiB on Gemma 4 E2B / E4B, at the same speed. The VRAM that frees goes to resident layers when a dense model spills (Qwen3.8-27B Q2_K: 52 -> 55 of 64 layers in VRAM, decode +17%). |
 | `OCAK_HIP_INK_PB=N` | Inkling on HIP: prefill chunk in tokens (default 512; 256 is the fallback when the scratch does not fit). Each chunk re-stages every host-resident expert layer over PCIe, so 512 prefills about 40% faster than 256 on a 3k-token prompt; 1024 was slower again on a 12 GB card. `OCAK_HIP_INK_ATTN_OLD=1` goes back to the previous attention kernels. |
-| `OCAK_QWEN4_VRAM_EXPERTS_MB` | Qwen4 on Vulkan: routed-expert bytes kept in VRAM (auto-sized from free `amdgpu` VRAM on Linux, or Vulkan `DEVICE_LOCAL` VRAM minus a 1.5 GiB reserve on Windows / non-sysfs GPUs; fallback 6500); the rest go to host-visible memory (`OCAK_QWEN4_GTT_EXPERTS_MB`, default 14500, below the amdgpu GTT size), and layers that fit in neither run their experts on the CPU. |
+| `OCAK_QWEN4_VRAM_EXPERTS_MB` | Qwen4 on Vulkan: routed-expert bytes kept in VRAM (auto-sized from free `amdgpu` VRAM on Linux, or Vulkan `DEVICE_LOCAL` VRAM minus a 768 MiB desktop + 256 MiB fixed reserve on Windows / non-sysfs GPUs; fallback 6500); the rest go to host-visible memory (`OCAK_QWEN4_GTT_EXPERTS_MB`, default 14500, below the amdgpu GTT size), and layers that fit in neither run their experts on the CPU. |
+| `OCAK_QWEN4_PB` | Qwen4 on Vulkan: prefill batch size in tokens (auto-sized: `2048` on 14+ GiB GPUs, `1024` on ≤12 GiB GPUs; override clamped to `256..=3072`). |
 | `OCAK_QWEN4_RAW_GTT` | `1` | `qwen4exp` on Vulkan: keeps unpooled raw indexer keys (`ix.raw`, 5.12 KB/token, written once per token and pooled every 16 tokens) in host-visible GTT instead of VRAM (+639 MiB VRAM at 131k context, raising 12 GB max_ctx from 336k to 531k); `0` keeps them in VRAM. |
 | `OCAK_QWEN4_GROW` | `1` | `qwen4exp` on Vulkan: `0` allocates the KV/indexer caches for the whole `--max-ctx` at load (the old behaviour); by default they start at 16k tokens and grow on demand, so a large `--max-ctx` costs nothing for short chats (docs/DESIGN-kv-grow.md). |
 | `OCAK_QWEN4_CAP0` | `16384` | First KV capacity in tokens when growing (tests use a small value to force tier crossings). |
