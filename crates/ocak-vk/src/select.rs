@@ -104,6 +104,12 @@ pub(crate) fn prefill_q256() -> bool {
     *V.get_or_init(|| std::env::var("OCAK_PREFILL_Q256").is_ok_and(|v| v != "0"))
 }
 
+/// Split-K target workgroup count for small-m tiled matmuls (env OCAK_QMM_SPLITK, default 160).
+pub(crate) fn qmm_splitk_target() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OCAK_QMM_SPLITK").ok().and_then(|s| s.parse().ok()).unwrap_or(160))
+}
+
 /// Smallest batch that uses the tiled prefill matmul (env `OCAK_QMMT_MIN`, default 32).
 pub(crate) fn qmmt_min_batch() -> u32 {
     static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();

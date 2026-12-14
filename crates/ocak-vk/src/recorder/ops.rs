@@ -1004,28 +1004,24 @@ impl<'a> Recorder<'a> {
 
     pub fn hc_combine_batch(&mut self, res: &Buffer, block: &Buffer, inj: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        self.dispatch_raw(
-            &self.ctx.pipelines.hc_combine,
-            &[res.buf, block.buf, inj.buf],
-            bytemuck::cast_slice(&pc),
-            (n * hc).div_ceil(256),
-            batch,
-            1,
-        );
+        let (pipe, gx) = if n % 4 == 0 {
+            (&self.ctx.pipelines.hc_combine4, (n * hc / 4).div_ceil(256))
+        } else {
+            (&self.ctx.pipelines.hc_combine, (n * hc).div_ceil(256))
+        };
+        self.dispatch_raw(pipe, &[res.buf, block.buf, inj.buf], bytemuck::cast_slice(&pc), gx, batch, 1);
     }
 
     /// `hc_combine_batch` on the block `a + b` (the two expert outputs summed on the fly).
     #[allow(clippy::too_many_arguments)]
     pub fn hc_combine_add_batch(&mut self, res: &Buffer, a: &Buffer, b: &Buffer, inj: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];
-        self.dispatch_raw(
-            &self.ctx.pipelines.hc_combine_add,
-            &[res.buf, a.buf, b.buf, inj.buf],
-            bytemuck::cast_slice(&pc),
-            (n * hc).div_ceil(256),
-            batch,
-            1,
-        );
+        let (pipe, gx) = if n % 4 == 0 {
+            (&self.ctx.pipelines.hc_combine_add4, (n * hc / 4).div_ceil(256))
+        } else {
+            (&self.ctx.pipelines.hc_combine_add, (n * hc).div_ceil(256))
+        };
+        self.dispatch_raw(pipe, &[res.buf, a.buf, b.buf, inj.buf], bytemuck::cast_slice(&pc), gx, batch, 1);
     }
 
     /// Gated per-head RMS norm with a sigmoid output gate (Qwen4); `gated_rms_norm` uses silu.
