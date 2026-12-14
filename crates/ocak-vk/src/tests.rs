@@ -1787,6 +1787,9 @@ fn vk_qmv_id_matches_classic() {
         WType::NVFP4,
         WType::Q2K,
         WType::IQ1S,
+        WType::IQ2XXS,
+        WType::IQ2S,
+        WType::IQ1M,
     ] {
         let slice = m * wt.row_bytes(k as u32) as usize;
         let raw: Vec<u8> = (0..n_exp * slice).map(|_| next_u8() & 0x3F).collect();
