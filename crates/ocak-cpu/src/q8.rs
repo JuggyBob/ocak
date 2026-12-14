@@ -23,6 +23,18 @@ impl Q8Act {
         self.qs.resize(nb * 32, 0);
         self.d.resize(nb, 0.0);
         self.sum.resize(nb, 0);
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            unsafe {
+                avx2::quantize_avx2(x, &mut self.qs, &mut self.d, &mut self.sum);
+            }
+            return;
+        }
+        self.quantize_scalar(x);
+    }
+
+    fn quantize_scalar(&mut self, x: &[f32]) {
+        let nb = x.len() / 32;
         for b in 0..nb {
             let xb = &x[b * 32..b * 32 + 32];
             let amax = xb.iter().fold(0f32, |m, v| m.max(v.abs()));
@@ -133,6 +145,50 @@ mod avx2 {
     #[inline(always)]
     unsafe fn ld(p: *const u8) -> __m256i {
         _mm256_loadu_si256(p as *const __m256i)
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn quantize_avx2(x: &[f32], qs: &mut [i8], d_out: &mut [f32], sum_out: &mut [i32]) {
+        let nb = x.len() / 32;
+        let abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF));
+        let perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+        let xp = x.as_ptr();
+        let qp = qs.as_mut_ptr();
+        for b in 0..nb {
+            let base = xp.add(b * 32);
+            let v0 = _mm256_loadu_ps(base);
+            let v1 = _mm256_loadu_ps(base.add(8));
+            let v2 = _mm256_loadu_ps(base.add(16));
+            let v3 = _mm256_loadu_ps(base.add(24));
+
+            let m01 = _mm256_max_ps(_mm256_and_ps(v0, abs_mask), _mm256_and_ps(v1, abs_mask));
+            let m23 = _mm256_max_ps(_mm256_and_ps(v2, abs_mask), _mm256_and_ps(v3, abs_mask));
+            let m = _mm256_max_ps(m01, m23);
+            let m128 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps::<1>(m));
+            let m128 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+            let amax = _mm_cvtss_f32(_mm_max_ss(m128, _mm_shuffle_ps::<1>(m128, m128)));
+
+            let d = amax / 127.0;
+            let id = if amax > 0.0 { 127.0 / amax } else { 0.0 };
+            let vid = _mm256_set1_ps(id);
+
+            let i0 = _mm256_cvtps_epi32(_mm256_mul_ps(v0, vid));
+            let i1 = _mm256_cvtps_epi32(_mm256_mul_ps(v1, vid));
+            let i2 = _mm256_cvtps_epi32(_mm256_mul_ps(v2, vid));
+            let i3 = _mm256_cvtps_epi32(_mm256_mul_ps(v3, vid));
+
+            let s01 = _mm256_add_epi32(i0, i1);
+            let s23 = _mm256_add_epi32(i2, i3);
+            let s = hsum_epi32(_mm256_add_epi32(s01, s23));
+
+            let p01 = _mm256_packs_epi32(i0, i1);
+            let p23 = _mm256_packs_epi32(i2, i3);
+            let packed = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(p01, p23), perm);
+            _mm256_storeu_si256(qp.add(b * 32) as *mut __m256i, packed);
+
+            *d_out.get_unchecked_mut(b) = d;
+            *sum_out.get_unchecked_mut(b) = s;
+        }
     }
 
     #[target_feature(enable = "avx2,fma,f16c")]
@@ -1231,4 +1287,73 @@ pub fn row_dot_q8(ty: GgmlType, w: &[u8], a: &Q8Act) -> f32 {
 #[cfg(not(target_arch = "x86_64"))]
 pub fn row_dot_q8(_ty: GgmlType, _w: &[u8], _a: &Q8Act) -> f32 {
     unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn q8_quantize_avx2_matches_scalar() {
+        let mut x = vec![0.0f32; 4096];
+        // Include zeros, positive, negative, tiny, and large values across 128 blocks.
+        for (i, v) in x.iter_mut().enumerate() {
+            let block = i / 32;
+            if block == 3 {
+                *v = 0.0;
+            } else {
+                let s = ((i.wrapping_mul(2654435761) >> 16) as i32 - 32768) as f32 / 32768.0;
+                *v = s * (1.0 + (block % 7) as f32 * 0.37);
+            }
+        }
+        let mut fast = Q8Act::default();
+        fast.quantize(&x);
+        let mut ref_act = Q8Act::default();
+        ref_act.qs.resize(x.len(), 0);
+        ref_act.d.resize(x.len() / 32, 0.0);
+        ref_act.sum.resize(x.len() / 32, 0);
+        ref_act.quantize_scalar(&x);
+
+        assert_eq!(fast.d, ref_act.d);
+        for (i, (&a, &b)) in fast.qs.iter().zip(&ref_act.qs).enumerate() {
+            assert!((a as i32 - b as i32).abs() <= 1, "qs mismatch at {i}: fast={a} ref={b}");
+        }
+        for (b, &s) in fast.sum.iter().enumerate() {
+            let exact: i32 = fast.qs[b * 32..b * 32 + 32].iter().map(|&q| q as i32).sum();
+            assert_eq!(s, exact, "sum mismatch at block {b}");
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn q8_quantize_bench() {
+        let x: Vec<f32> = (0usize..5120)
+            .map(|i| (((i.wrapping_mul(2654435761) >> 16) as i32 - 32768) as f32) / 16384.0)
+            .collect();
+        let mut a = Q8Act::default();
+        let iters = 50_000;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            a.quantize(&x);
+            std::hint::black_box(&a.qs);
+        }
+        let dt_fast = t0.elapsed();
+
+        let mut b = Q8Act::default();
+        b.qs.resize(x.len(), 0);
+        b.d.resize(x.len() / 32, 0.0);
+        b.sum.resize(x.len() / 32, 0);
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            b.quantize_scalar(&x);
+            std::hint::black_box(&b.qs);
+        }
+        let dt_scalar = t1.elapsed();
+        println!(
+            "Q8Act::quantize (5120 f32, {iters} iters): scalar={:.3} us/call, avx2={:.3} us/call ({:.2}x)",
+            dt_scalar.as_secs_f64() * 1e6 / iters as f64,
+            dt_fast.as_secs_f64() * 1e6 / iters as f64,
+            dt_scalar.as_secs_f64() / dt_fast.as_secs_f64()
+        );
+    }
 }
