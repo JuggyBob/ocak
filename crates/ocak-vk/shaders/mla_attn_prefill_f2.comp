@@ -25,7 +25,7 @@ float fdot2mix(f16vec2 a, f16vec2 b, float c);
 layout(local_size_x = 512) in;
 layout(set = 0, binding = 0) readonly buffer QLat { float ql[]; };
 layout(set = 0, binding = 1) readonly buffer QFull { float qf[]; };
-layout(set = 0, binding = 2) readonly buffer KvCache { uint kvc[]; };
+layout(set = 0, binding = 2) readonly buffer KvCache { uvec4 kvc[]; };
 layout(set = 0, binding = 3) writeonly buffer Out { float o[]; };
 layout(push_constant) uniform PC {
     uint key_dim;
@@ -87,9 +87,15 @@ void main() {
     for (uint j = 0u; j < VW; j++) { acc0[j] = vec2(0.0); acc1[j] = vec2(0.0); }
 
     for (uint t0 = 0u; t0 < n_t1; t0 += BK) {
-        for (uint idx = tid; idx < BK * HHD; idx += 512u) {
-            uint t = t0 + idx / HHD;
-            ks[idx] = (t < n_t1) ? kvc[pc.kv_layer_off + t0 * HHD + idx] : 0u;
+        uint gbase = (pc.kv_layer_off >> 2) + t0 * (HHD >> 2);
+        for (uint idx4 = tid; idx4 < BK * (HHD >> 2); idx4 += 512u) {
+            uint t = t0 + idx4 / (HHD >> 2);
+            uvec4 v = (t < n_t1) ? kvc[gbase + idx4] : uvec4(0u);
+            uint o4 = idx4 << 2;
+            ks[o4]      = v.x;
+            ks[o4 + 1u] = v.y;
+            ks[o4 + 2u] = v.z;
+            ks[o4 + 3u] = v.w;
         }
         barrier();
 
