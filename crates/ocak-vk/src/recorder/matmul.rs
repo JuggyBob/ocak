@@ -317,7 +317,7 @@ impl<'a> Recorder<'a> {
         let kblocks = k / 32;
         // Small m (e.g. 48-row gate projections, 1024-row KV projections) gives too few
         // workgroups: split the K blocks across workgroup z and sum the partials.
-        let splits = if gx * gy < 80 {
+        let splits = if gx * gy < 160 {
             (160 / (gx * gy)).min(kblocks / 32).min(32)
         } else {
             1
