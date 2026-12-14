@@ -1343,7 +1343,8 @@ impl Qwen4Mem {
             dense,
             experts,
             expert_layer,
-            scratch: 832 << 20, // PB=2048: activation BuFs scale with PB (416 MiB reserve at PB=1024, minus the 184 MiB aliased scratch no longer allocates)
+            // Activation Bufs scale with `prefill_batch`: 416 MiB at 1024, 832 MiB at 2048.
+            scratch: (416 << 20) * (prefill_batch as u64).div_ceil(1024).max(1),
             page_bytes: page,
             raw_page_bytes,
             kv_buffer_page_bytes,

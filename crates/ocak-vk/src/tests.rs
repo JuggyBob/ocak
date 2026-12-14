@@ -1212,10 +1212,13 @@ fn vk_qmm_grouped_bench() {
     let pairs: Vec<(usize, usize)> = std::env::var("OCAK_BENCH_GKM")
         .ok()
         .and_then(|v| {
-            let p: Vec<(usize, usize)> = v.split(';').filter_map(|s| {
-                let mut it = s.split(',').filter_map(|x| x.trim().parse::<usize>().ok());
-                Some((it.next()?, it.next()?))
-            }).collect();
+            let p: Vec<(usize, usize)> = v
+                .split(';')
+                .filter_map(|s| {
+                    let mut it = s.split(',').filter_map(|x| x.trim().parse::<usize>().ok());
+                    Some((it.next()?, it.next()?))
+                })
+                .collect();
             (!p.is_empty()).then_some(p)
         })
         .unwrap_or_else(|| vec![(3584, 1024), (1024, 3584)]);

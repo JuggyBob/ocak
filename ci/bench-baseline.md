@@ -9,7 +9,5 @@
 | Ternary-Bonsai-2.5-27B-PTQ1_0-mtp | qwen35 | 5.80 GiB | 3599 | 341.6 | 33.7 | 42/42 (100%) |
 | Qwen3.8-27B-UD-IQ2_S | qwen35 | 7.80 GiB | 7215 | 310.5 | 42.5 | 18/61 (30%) |
 | RVN-IQ2_S-mtp | qwen35 | 9.14 GiB | 6971 | 283.8 | 65.5 | 42/42 (100%) |
-| Qwen3.8-27B.i1-Q2_K | qwen35 | 10.12 GiB | 7905 | 304.9 | 30.2 | 42/42 (100%) |
-| Xing4.0-29B-A4B-IQ3_XXS | xing4_0 | 10.79 GiB | 7597 | 962.4 | 48.8 | - |
 | Xing4.0-29B-A4B-IQ3_M | xing4_0 | 12.92 GiB | 9442 | 833.7 | 41.8 | - |
 | Inkling-2-Mini-UD-Q4_K_XL | inkling2_loop | 16.42 GiB | 16200 | 420.6 | 41.7 | - |

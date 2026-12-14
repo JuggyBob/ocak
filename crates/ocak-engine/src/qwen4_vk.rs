@@ -9,10 +9,6 @@ use ocak_gguf::GgufFile;
 use ocak_vk::{Buffer, VkContext, WType};
 use std::sync::Arc;
 
-/// Tokens per prefill chunk (batch size of the batched kernels).
-const PB: usize = 2048;
-const _: () = assert!(PB == 2048, "keep crate::qwen4_vk_batch() in step with PB");
-
 /// Records with deferred barriers (OCAK_QWEN4_DEFER=0 turns them off): a dispatch is followed by a barrier only where
 /// the recording asks for one, so independent work in one phase (the down experts' cache fill next to the gate/up
 /// matvecs, the shared expert next to the routed ones, q/k/v and the router) can overlap on the GPU.
@@ -228,6 +224,8 @@ pub struct Qwen4VkExec {
     /// Context limit, and the token capacity the KV, indexer and MTP caches are allocated for now (`grow`).
     max_ctx: usize,
     cap: usize,
+    /// Prefill chunk (tokens): 2048 on 14+ GiB GPUs, 1024 on <=12 GiB GPUs (`OCAK_QWEN4_PB` overrides).
+    pb: usize,
     /// First capacity: the tiers are this doubled.
     cap_base: usize,
     shrink_on: bool,
@@ -585,7 +583,8 @@ impl Qwen4VkExec {
         let mut ple_layer = None;
         // Expert placement: VRAM first (OCAK_QWEN4_VRAM_EXPERTS_MB, default 6500), then host-visible GTT; layers
         // that fit in neither keep their routed experts on the CPU.
-        let plan = crate::qwen4_exec::Qwen4Mem::from_gguf(&g, PB);
+        let pb = crate::qwen4_vk_batch_for(ctx.vram_bytes());
+        let plan = crate::qwen4_exec::Qwen4Mem::from_gguf(&g, pb);
         let tel = ocak_sysfs::amdgpu::discover_amd_gpu()
             .map(|d| d.telemetry())
             .filter(|t| t.vram_total_bytes > 0);
@@ -749,7 +748,7 @@ impl Qwen4VkExec {
                             k_proj: upload_mat(&ctx, &g, &w.k_proj)?,
                             q_norm: upload_f32(&ctx, &w.q_norm)?,
                             k_norm: upload_f32(&ctx, &w.k_norm)?,
-                            raw: zeros_idx_raw(&ctx, (cap + PB) * idx_dim)?,
+                            raw: zeros_idx_raw(&ctx, (cap + pb) * idx_dim)?,
                             pooled: zeros(&ctx, (cap / idx_kpool.max(1) + 8) * idx_dim)?,
                         }),
                         None => None,
@@ -824,7 +823,7 @@ impl Qwen4VkExec {
         let q_dim = n_head * hd;
         let conv_ch = 2 * kh * sd + vh * sd;
         let (n_exp, n_used) = cpu.n_expert_used();
-        let p = PB;
+        let p = pb;
         let (ple_kern, ple_dil, ple_dim) = cpu.ple_params().unwrap_or((1, 1, 0));
         let ple_hist_rows = (ple_kern - 1) * ple_dil;
         // Scratch widths follow the model instead of the 35B-A3B constants.
@@ -940,6 +939,7 @@ impl Qwen4VkExec {
             stage,
             max_ctx,
             cap,
+            pb,
             cap_base: cap,
             shrink_on: !grow_off && !std::env::var("OCAK_QWEN4_SHRINK").is_ok_and(|v| v == "0"),
             gguf: Arc::clone(&g),
@@ -1048,7 +1048,7 @@ impl Qwen4VkExec {
         let old_cap = self.cap;
         // Physical check (the plan's budget keeps a margin; this stops an over-large limit from losing the device).
         if let (Some(p), Some(t)) = (
-            crate::qwen4_exec::Qwen4Mem::from_gguf(&self.gguf, PB),
+            crate::qwen4_exec::Qwen4Mem::from_gguf(&self.gguf, self.pb),
             ocak_sysfs::amdgpu::discover_amd_gpu()
                 .map(|d| d.telemetry())
                 .filter(|t| t.vram_total_bytes > 0),
@@ -1079,7 +1079,7 @@ impl Qwen4VkExec {
         let kpool = kpool.max(1);
         let page_bytes = ocak_vk::kv_page_words(n_kv, hd) as u64 * 4;
         let new_pages = (new_cap.div_ceil(16) + 1) as u64;
-        let raw_bytes = ((new_cap + PB) * idx_dim * 4) as u64;
+        let raw_bytes = ((new_cap + self.pb) * idx_dim * 4) as u64;
         let pooled_bytes = ((new_cap / kpool + 8) * idx_dim * 4) as u64;
         let regrow_mixer = |m: &mut GMixer| -> Result<(), EngineError> {
             if let GMixer::Full { kv, idx, .. } = m {
@@ -1094,8 +1094,8 @@ impl Qwen4VkExec {
         for l in &mut self.layers {
             regrow_mixer(&mut l.mixer)?;
         }
-        regrow(&ctx, &mut self.b.pos3_all, ((new_cap + PB) * 12) as u64, true)?;
-        self.b.idx_score = zeros(&ctx, PB * (new_cap / kpool + 8))?;
+        regrow(&ctx, &mut self.b.pos3_all, ((new_cap + self.pb) * 12) as u64, true)?;
+        self.b.idx_score = zeros(&ctx, self.pb * (new_cap / kpool + 8))?;
         let pt: Vec<u32> = (0..new_pages as u32).collect();
         let pt_buf = ctx.create_device_buffer((new_pages * 4).max(16)).map_err(be)?;
         ctx.upload(&pt_buf, 0, bytemuck::cast_slice(&pt)).map_err(be)?;
@@ -1231,7 +1231,7 @@ impl Qwen4VkExec {
                     k_proj: upload_mat(&ctx, mg, &w.k_proj)?,
                     q_norm: upload_f32(&ctx, &w.q_norm)?,
                     k_norm: upload_f32(&ctx, &w.k_norm)?,
-                    raw: zeros_idx_raw(&ctx, (mtp_cap + PB) * idx_dim)?,
+                    raw: zeros_idx_raw(&ctx, (mtp_cap + self.pb) * idx_dim)?,
                     pooled: zeros(&ctx, (mtp_cap / idx_kpool.max(1) + 8) * idx_dim)?,
                 }),
                 None => None,
@@ -1443,7 +1443,7 @@ impl Qwen4VkExec {
         let kpool = kpool.max(1);
         let page_bytes = ocak_vk::kv_page_words(n_kv, hd) as u64 * 4;
         let new_pages = (new_cap.div_ceil(16) + 1) as u64;
-        let raw_bytes = ((new_cap + PB) * idx_dim * 4) as u64;
+        let raw_bytes = ((new_cap + self.pb) * idx_dim * 4) as u64;
         let pooled_bytes = ((new_cap / kpool + 8) * idx_dim * 4) as u64;
         if let Some(m) = &mut self.mtp {
             if let GMixer::Full { kv, idx, .. } = &mut m.layer.mixer {
@@ -2170,7 +2170,7 @@ impl Qwen4VkExec {
         self.ensure_cap(pos0 + inputs.len() + 8)?;
         let tokens = inputs;
         let bt = tokens.len() as u32;
-        debug_assert!(!tokens.is_empty() && tokens.len() <= PB);
+        debug_assert!(!tokens.is_empty() && tokens.len() <= self.pb);
         let t_start = std::time::Instant::now();
         let mut laps = [0f64; 8];
         let (n, streams, _, _, _, _) = self.cpu.dims();
@@ -2486,7 +2486,7 @@ impl Executor for Qwen4VkExec {
         }
         let mut at = 0;
         while at < tokens.len() {
-            let end = (at + PB).min(tokens.len());
+            let end = (at + self.pb).min(tokens.len());
             let last = end == tokens.len();
             self.want_h = last && out.hidden && out.logits;
             let r = self.run(&tokens[at..end], pos0 + at, last && out.logits);
@@ -2636,7 +2636,7 @@ impl Executor for Qwen4VkExec {
         let mut rows: Vec<Vec<f32>> = vec![Vec::new(); total];
         let mut at = 0;
         while at < total {
-            let end = (at + PB).min(total);
+            let end = (at + self.pb).min(total);
             let last = end == total;
             self.collect_from = (end > from).then(|| from.max(at) - at);
             self.want_h = last;
@@ -2655,7 +2655,7 @@ impl Executor for Qwen4VkExec {
     }
 
     fn prefill_chunk_tokens(&self) -> usize {
-        PB
+        self.pb
     }
 
     fn set_rope_delta(&mut self, delta: i64) -> Result<(), EngineError> {
@@ -2691,7 +2691,7 @@ impl Executor for Qwen4VkExec {
         let hist = self.cpu.image_token();
         let mut at = 0;
         while at < embds.len() {
-            let end = (at + PB).min(embds.len());
+            let end = (at + self.pb).min(embds.len());
             let inputs: Vec<Inp> = (at..end)
                 .map(|i| Inp {
                     emb: embds[i].to_vec(),
