@@ -72,6 +72,7 @@ pub(crate) struct Pipelines {
     pub(crate) gated_rms_norm_sig: PipelineBundle,
     pub(crate) hc_lo: PipelineBundle,
     pub(crate) hc_gate_mix: PipelineBundle,
+    pub(crate) hc_gate_mix_quant: PipelineBundle,
     pub(crate) ple_gate: PipelineBundle,
     pub(crate) ple_conv: PipelineBundle,
     pub(crate) hc_combine: PipelineBundle,
@@ -216,6 +217,7 @@ impl Pipelines {
             &self.gated_rms_norm_sig,
             &self.hc_lo,
             &self.hc_gate_mix,
+            &self.hc_gate_mix_quant,
             &self.ple_gate,
             &self.ple_conv,
             &self.hc_combine,
@@ -415,7 +417,7 @@ impl Pipelines {
         };
         Ok(Pipelines {
             rms_norm: bp(include_bytes!(concat!(env!("OUT_DIR"), "/rms_norm.spv")), "rms_norm", 3, 32)?,
-            add_rms_norm: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add_rms_norm.spv")), "add_rms_norm", 4, 24)?,
+                        add_rms_norm: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add_rms_norm.spv")), "add_rms_norm", 4, 24)?,
             add: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add.spv")), "add", 2, 12)?,
             add_scaled: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add_scaled.spv")), "add_scaled", 2, 16)?,
             copy: bp(include_bytes!(concat!(env!("OUT_DIR"), "/copy.spv")), "copy", 2, 12)?,
@@ -507,6 +509,7 @@ impl Pipelines {
             )?,
             hc_lo: bp(include_bytes!(concat!(env!("OUT_DIR"), "/hc_lo.spv")), "hc_lo", 3, 12)?,
             hc_gate_mix: bp(include_bytes!(concat!(env!("OUT_DIR"), "/hc_gate_mix.spv")), "hc_gate_mix", 3, 8)?,
+            hc_gate_mix_quant: bp(include_bytes!(concat!(env!("OUT_DIR"), "/hc_gate_mix_quant.spv")), "hc_gate_mix_quant", 5, 16)?,
             ple_gate: bp(include_bytes!(concat!(env!("OUT_DIR"), "/ple_gate.spv")), "ple_gate", 4, 8)?,
             ple_conv: bp(include_bytes!(concat!(env!("OUT_DIR"), "/ple_conv.spv")), "ple_conv", 5, 16)?,
             hc_combine: bp(include_bytes!(concat!(env!("OUT_DIR"), "/hc_combine.spv")), "hc_combine", 3, 8)?,

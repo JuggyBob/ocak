@@ -1632,7 +1632,7 @@ impl Qwen4VkExec {
         rec.barrier();
         Self::mm(rec, &hc.up, 0, hc.up.m, &b.lo, &b.gate, bt);
         rec.barrier();
-        rec.hc_gate_mix_batch(&b.xn, &b.gate, &b.mixed, nn, st, bt);
+        rec.hc_gate_mix_quant(&b.xn, &b.gate, &b.mixed, nn, st, bt);
         rec.barrier();
     }
 

@@ -849,6 +849,35 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// `hc_gate_mix_batch` plus fused Q8 quantization of the mixed rows into the q8 scratch
+    /// (same blocks/formulas as quantize_q8_mode, cache-seeded for the following matmuls).
+    /// Falls back to plain gate_mix when the int8 path cannot quantize this shape or Q256 is on.
+    pub fn hc_gate_mix_quant(&mut self, xn: &Buffer, gate: &Buffer, mixed: &Buffer, n: u32, hc: u32, batch: u32) {
+        let total = batch as u64 * n as u64;
+        let bytes = (total + total / 2).next_multiple_of(256);
+        if crate::select::prefill_q256() || !self.mmq || !n.is_multiple_of(32) || bytes > crate::select::Q8_SCRATCH_BYTES {
+            self.hc_gate_mix_batch(xn, gate, mixed, n, hc, batch);
+            return;
+        }
+        if self.q8_cursor + bytes > crate::select::Q8_SCRATCH_BYTES {
+            self.barrier();
+            self.q8_cursor = 0;
+        }
+        let q_off = self.q8_cursor;
+        self.q8_cursor += bytes;
+        let pc = [n, hc, q_off as u32, ((q_off + total) / 16) as u32];
+        let q8 = self.ctx.q8_scratch;
+        self.dispatch_raw(
+            &self.ctx.pipelines.hc_gate_mix_quant,
+            &[xn.buf, gate.buf, mixed.buf, q8, q8],
+            bytemuck::cast_slice(&pc),
+            n.div_ceil(256),
+            batch,
+            1,
+        );
+        self.q8_cache_put((mixed.buf, 0, n, batch, q_off));
+    }
+
     /// Qwen4 PLE gate: `g[t][s][:] = value[t][:] * sigmoid(signed-sqrt(dot(keyn, queryn) / sqrt(n)))` for `batch` tokens of `hc` streams.
     pub fn ple_gate(&mut self, keyn: &Buffer, queryn: &Buffer, value: &Buffer, g: &Buffer, n: u32, hc: u32, batch: u32) {
         let pc = [n, hc];

@@ -50,6 +50,7 @@ fn main() {
         "gated_rms_norm_sig",
         "hc_lo",
         "hc_gate_mix",
+        "hc_gate_mix_quant",
         "hc_combine",
         "hc_combine_add",
         "ple_gate",
