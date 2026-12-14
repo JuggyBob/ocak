@@ -34,10 +34,10 @@ shared float sq[1024];   // this token's q (n_heads * dim <= 1024, checked on th
 #ifdef SCORE
 #define SCORE_BLOCKS 64u
 void main() {
-    uint t = gl_WorkGroupID.y;
+    uint t = gl_WorkGroupID.x;
     uint tid = gl_LocalInvocationID.x;
     uint nv = (pc.pos0 + t + 1u) / pc.kpool;
-    uint b0 = gl_WorkGroupID.x * SCORE_BLOCKS;
+    uint b0 = gl_WorkGroupID.y * SCORE_BLOCKS;
     if (nv <= pc.top || b0 >= nv) return;
     uint b1 = min(b0 + SCORE_BLOCKS, nv);
     uint qbase = t * pc.n_heads * pc.dim;
