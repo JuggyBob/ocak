@@ -122,23 +122,47 @@ pub fn rope_ext(
 ) {
     // The angle depends only on (pos, i): compute sin/cos once and apply it to every head.
     let half = n_rot / 2;
+    if half == 0 {
+        return;
+    }
     // An extra trailing factor element is the cos/sin magnitude scale (LongRoPE attention factor).
     let mscale = factors.and_then(|f| f.get(half).copied()).unwrap_or(1.0);
-    let sc: Vec<(f32, f32)> = (0..half)
-        .map(|i| {
-            let inv_f = factors.map(|f| 1.0 / f[i]).unwrap_or(1.0);
-            let theta = pos as f32 * freq_base.powf(-2.0 * i as f32 / n_rot as f32) * inv_f;
-            let (s, c) = theta.sin_cos();
-            (s * mscale, c * mscale)
-        })
-        .collect();
-    for h in 0..n_heads {
-        let hv = &mut v[h * head_dim..(h + 1) * head_dim];
-        for (i, &(s, c)) in sc.iter().enumerate() {
-            let (a, b) = if mode == 0 { (2 * i, 2 * i + 1) } else { (i, i + half) };
-            let (x0, x1) = (hv[a], hv[b]);
-            hv[a] = x0 * c - x1 * s;
-            hv[b] = x0 * s + x1 * c;
+    let mut stack_sc = [(0.0f32, 0.0f32); 256];
+    let mut heap_sc = Vec::new();
+    let sc: &mut [(f32, f32)] = if half <= stack_sc.len() {
+        &mut stack_sc[..half]
+    } else {
+        heap_sc.resize(half, (0.0, 0.0));
+        &mut heap_sc
+    };
+    let step = (freq_base as f64).powf(-2.0 / n_rot as f64);
+    let pos_f = pos as f64;
+    let mut inv_freq = 1.0f64;
+    for (i, slot) in sc.iter_mut().enumerate() {
+        let inv_f = factors.map(|f| 1.0 / f[i] as f64).unwrap_or(1.0);
+        let theta = (pos_f * inv_freq * inv_f) as f32;
+        let (s, c) = theta.sin_cos();
+        *slot = (s * mscale, c * mscale);
+        inv_freq *= step;
+    }
+    if mode == 0 {
+        for h in 0..n_heads {
+            let hv = &mut v[h * head_dim..(h + 1) * head_dim];
+            for (i, &(s, c)) in sc.iter().enumerate() {
+                let (x0, x1) = (hv[2 * i], hv[2 * i + 1]);
+                hv[2 * i] = x0 * c - x1 * s;
+                hv[2 * i + 1] = x0 * s + x1 * c;
+            }
+        }
+    } else {
+        for h in 0..n_heads {
+            let hv = &mut v[h * head_dim..(h + 1) * head_dim];
+            let (lo, hi) = hv.split_at_mut(half);
+            for ((x0, x1), &(s, c)) in lo.iter_mut().zip(hi.iter_mut()).zip(sc.iter()) {
+                let (a, b) = (*x0, *x1);
+                *x0 = a * c - b * s;
+                *x1 = a * s + b * c;
+            }
         }
     }
 }
@@ -150,29 +174,43 @@ pub fn rope_ext(
 pub fn rope_imrope(v: &mut [f32], n_heads: usize, head_dim: usize, n_rot: usize, pos: [i32; 4], sections: [usize; 4], freq_base: f32) {
     let sect_dims: usize = sections.iter().sum();
     let half = n_rot / 2;
-    let cs: Vec<(f32, f32)> = (0..half)
-        .map(|i| {
-            let sector = i % sect_dims.max(1);
-            let p = if sector % 3 == 1 && sector < 3 * sections[1] {
-                pos[1]
-            } else if sector % 3 == 2 && sector < 3 * sections[2] {
-                pos[2]
-            } else if sector.is_multiple_of(3) && sector < 3 * sections[0] {
-                pos[0]
-            } else {
-                pos[3]
-            };
-            let theta = p as f32 * freq_base.powf(-2.0 * i as f32 / n_rot as f32);
-            let (s, c) = theta.sin_cos();
-            (c, s)
-        })
-        .collect();
+    if half == 0 {
+        return;
+    }
+    let mut stack_cs = [(0.0f32, 0.0f32); 256];
+    let mut heap_cs = Vec::new();
+    let cs: &mut [(f32, f32)] = if half <= stack_cs.len() {
+        &mut stack_cs[..half]
+    } else {
+        heap_cs.resize(half, (0.0, 0.0));
+        &mut heap_cs
+    };
+    let step = (freq_base as f64).powf(-2.0 / n_rot as f64);
+    let mut inv_freq = 1.0f64;
+    let mod_d = sect_dims.max(1);
+    for (i, slot) in cs.iter_mut().enumerate() {
+        let sector = i % mod_d;
+        let p = if sector % 3 == 1 && sector < 3 * sections[1] {
+            pos[1]
+        } else if sector % 3 == 2 && sector < 3 * sections[2] {
+            pos[2]
+        } else if sector.is_multiple_of(3) && sector < 3 * sections[0] {
+            pos[0]
+        } else {
+            pos[3]
+        };
+        let theta = (p as f64 * inv_freq) as f32;
+        let (s, c) = theta.sin_cos();
+        *slot = (c, s);
+        inv_freq *= step;
+    }
     for h in 0..n_heads {
         let hv = &mut v[h * head_dim..(h + 1) * head_dim];
-        for (i, &(c, s)) in cs.iter().enumerate() {
-            let (x0, x1) = (hv[i], hv[i + half]);
-            hv[i] = x0 * c - x1 * s;
-            hv[i + half] = x0 * s + x1 * c;
+        let (lo, hi) = hv.split_at_mut(half);
+        for ((x0, x1), &(c, s)) in lo.iter_mut().zip(hi.iter_mut()).zip(cs.iter()) {
+            let (a, b) = (*x0, *x1);
+            *x0 = a * c - b * s;
+            *x1 = a * s + b * c;
         }
     }
 }
@@ -532,5 +570,23 @@ mod tests {
                 assert!((out[h * hd + d] - v[kvh * hd + d]).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn rope_ext_bench() {
+        let (nh, hd, n_rot) = (32usize, 128usize, 128usize);
+        let mut v: Vec<f32> = (0..nh * hd).map(|i| (i as f32) * 0.001 - 1.0).collect();
+        let iters = 100_000usize;
+        let t0 = std::time::Instant::now();
+        for pos in 0..iters {
+            rope(&mut v, nh, hd, n_rot, pos & 4095, 1_000_000.0, 1);
+        }
+        std::hint::black_box(&v);
+        let dt = t0.elapsed();
+        println!(
+            "rope_ext (32x128, {iters} iters): {:.3} us/call",
+            dt.as_secs_f64() * 1e6 / iters as f64
+        );
     }
 }
