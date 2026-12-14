@@ -1154,6 +1154,8 @@ fn vk_qmm_tiled_bench() {
         WType::IQ1S,
         WType::Q5K,
         WType::IQ4XS,
+        WType::IQ4NL,
+        WType::NVFP4,
     ] {
         if only.as_deref().is_some_and(|o| !o.split(',').any(|t| t == format!("{wt:?}"))) {
             continue;
@@ -1447,6 +1449,8 @@ fn vk_small_batch_bench() {
         WType::Q4K,
         WType::Q6K,
         WType::Q8_0,
+        WType::IQ4NL,
+        WType::NVFP4,
     ] {
         let rb = wt.row_bytes(k as u32) as usize;
         let raw: Vec<u8> = (0..m * rb).map(|i| (i.wrapping_mul(2654435761) >> 7) as u8 & 0x3F).collect();
