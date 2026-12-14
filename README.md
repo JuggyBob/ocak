@@ -7,8 +7,9 @@ CPU fallback. It serves OpenAI- and Anthropic-compatible APIs, so tools like the
 Open WebUI or Claude Code can use local models directly.
 
 It is developed on, and tuned for, a consumer AMD desktop (Ryzen 5 5600, Radeon RX 6700 XT
-12 GB, Mesa RADV), and runs models from 1.7B to 35B parameters, including Mixture-of-Experts
-models larger than the card's VRAM.
+12 GB, Linux / Mesa RADV), and has also been verified on AMD RDNA3 (RX 7600 XT 16 GB) and
+NVIDIA (RTX 3080 Ti) on Windows 11. It runs models from 1.7B to 35B parameters, including
+Mixture-of-Experts models larger than the card's VRAM.
 
 ## Highlights
 
@@ -21,9 +22,10 @@ models larger than the card's VRAM.
 - **Speculative decoding.** Native NextN MTP draft heads, verified to be lossless (greedy output
   is identical with MTP on and off).
 - **Long contexts on a 12 GB card.** Paged 8-bit KV cache, radix-tree prefix reuse, optional KV
-  in system RAM, and MoE experts spilled to host memory when they do not fit. Gemma 3/4
+  in system RAM, and MoE experts spilled to host memory with automatic VRAM budgeting. Gemma 3/4
   sliding-window layers use a small per-sequence ring instead of a full-context pool (Gemma 4 12B
-  runs 31k+ tokens on 12 GB; `OCAK_SWA_POOL=0` disables it).
+  runs 31k+ tokens on 12 GB; `OCAK_SWA_POOL=0` disables it), and Qwen4-35B-A3B reaches up to
+  531k tokens (Q8 KV) on 12 GB with raw indexer keys in GTT.
 - **API server.** OpenAI chat / completions / embeddings / audio, Anthropic Messages, streaming, document attachments
   (PDF, Office, OpenDocument, EPUB, RTF, HTML, text), tool calling (incl. forced `tool_choice`), JSON mode, reasoning budgets, continuous batching of
   up to 8 requests, Prometheus metrics, a web dashboard and a terminal monitor.
@@ -134,13 +136,14 @@ Then point any OpenAI-compatible client at `http://127.0.0.1:8090/v1`, open the 
 ANTHROPIC_BASE_URL=http://127.0.0.1:8090 ANTHROPIC_API_KEY=local claude
 ```
 
-### Windows (experimental)
+### Windows
 
-Windows builds target the **Vulkan** and **CPU** backends. Verified on an NVIDIA GeForce RTX 3080 Ti (Windows 11,
-Vulkan 1.3): Qwen3-4B Q4_K_M loads and decodes at 160 tok/s, and the server, web UI endpoint, chat and streaming work.
-Other GPUs and drivers are untested. Prebuilt `.zip` files are attached to GitHub Releases;
-to build from source install the [Vulkan SDK](https://vulkan.lunarg.com/) (for `glslangValidator`)
-and run `cargo build --release`.
+Windows builds target the **Vulkan** and **CPU** backends. Verified on Windows 11 (Vulkan 1.3)
+with both **NVIDIA GeForce RTX 3080 Ti** (Qwen3-4B Q4_K_M decodes at 160 tok/s; server, web UI,
+chat and streaming work) and **AMD Radeon RX 7600 XT 16 GB** (RDNA3, including Qwen4-35B-A3B MoE
+with dynamic VRAM budgeting). Prebuilt `.zip` files are attached to GitHub Releases; to build
+from source install the [Vulkan SDK](https://vulkan.lunarg.com/) (for `glslangValidator`) and
+run `cargo build --release`.
 
 ```powershell
 .\ocak.exe hw
