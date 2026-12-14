@@ -1382,7 +1382,11 @@ impl Qwen4Mem {
         // then, CPU fallback when VRAM is full), so planning reserves only a small
         // activation margin for it; experts stay resident at every tier with the
         // projector present, and grow() steps the budget down if the fit fails.
-        if found { 256 << 20 } else { 0 }
+        if found {
+            256 << 20
+        } else {
+            0
+        }
     }
 
     /// VRAM held regardless of where the routed experts live: dense weights, scratch and one staging layer.
