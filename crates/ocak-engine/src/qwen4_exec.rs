@@ -1343,7 +1343,7 @@ impl Qwen4Mem {
             dense,
             experts,
             expert_layer,
-            scratch: 832 << 20, // PB=2048: activation BuFs scale with PB (416 MiB reserve at PB=1024, minus the 184 MiB aliased scratch no longer allocates)
+            scratch: 1248 << 20, // PB=3072: activation BuFs scale with PB (416 MiB reserve at PB=1024, minus the 184 MiB aliased scratch no longer allocates)
             page_bytes: page,
             raw_page_bytes,
             kv_buffer_page_bytes,
