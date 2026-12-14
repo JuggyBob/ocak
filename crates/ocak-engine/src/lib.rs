@@ -50,11 +50,11 @@ pub(crate) static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(()
 /// Prefill chunk (tokens) of the Qwen4 Vulkan executor for a GPU with `vram_bytes` of device-local
 /// memory: 2048 on 14+ GiB GPUs (fills grouped MoE BN=64 tiles for ~+7.6% prefill on 16 GB cards),
 /// 1024 on <=12 GiB GPUs (avoids spending +416 MiB scratch at the expense of expert caches / max_ctx).
-/// `OCAK_QWEN4_PB` (clamped to 256..=2048) overrides it.
+/// `OCAK_QWEN4_PB` (clamped to 256..=3072) overrides it.
 pub(crate) fn qwen4_vk_batch_for(vram_bytes: u64) -> usize {
     if let Ok(v) = std::env::var("OCAK_QWEN4_PB") {
         if let Ok(n) = v.parse::<usize>() {
-            return n.clamp(256, 2048);
+            return n.clamp(256, 3072);
         }
     }
     if vram_bytes >= (14u64 << 30) {

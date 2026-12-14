@@ -44,7 +44,8 @@ void main() {
     ivec4 qi = clamp(ivec4(round(v * inv)), ivec4(-127), ivec4(127));
     q[pc.q_off + gid] = uint(qi.x & 0xFF) | (uint(qi.y & 0xFF) << 8) | (uint(qi.z & 0xFF) << 16) | (uint(qi.w & 0xFF) << 24);
     int s = qi.x + qi.y + qi.z + qi.w;
-    int s0 = subgroupClusteredAdd(lane < 4u ? s : 0, 8u);
-    int s1 = subgroupClusteredAdd(lane < 4u ? 0 : s, 8u);
+    float tot = subgroupClusteredAdd(s, 8u); // Q1: one reduction, exact integer math
+    float s0 = subgroupClusteredAdd(lane < 4u ? s : 0.0, 8u);
+    float s1 = tot - s0;
     if (lane == 0u) sc[pc.s_off + blk] = vec4(dx, dx * float(s0), dx * float(s1), 0.0);
 }

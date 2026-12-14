@@ -54,7 +54,11 @@ void main() {
     float s[MAXR];
     for (uint r = 0u; r < MAXR; r++) {
         uint i = lane + CL * r;
+#ifdef HD128
+        s[r] = st[s_base + i];
+#else
         s[r] = (i < hd) ? st[s_base + i] : 0.0;
+#endif
     }
     float dt_b = dt_bias[h];
     float sa_h = ssm_a[h];
@@ -85,8 +89,13 @@ void main() {
             float qq = 0.0, kk = 0.0, kq = 0.0;
             for (uint r = 0u; r < MAXR; r++) {
                 uint i = lane + CL * r;
+#ifdef HD128
+                float qv = sq[tt * 128u + i];
+                float kv = sk[tt * 128u + i];
+#else
                 float qv = (i < hd) ? sq[tt * 128u + i] : 0.0;
                 float kv = (i < hd) ? sk[tt * 128u + i] : 0.0;
+#endif
                 qq += qv * qv;
                 kk += kv * kv;
                 kq += kv * qv;
@@ -103,8 +112,13 @@ void main() {
             float sk0 = 0.0, sq0 = 0.0;
             for (uint r = 0u; r < MAXR; r++) {
                 uint i = lane + CL * r;
+#ifdef HD128
+                float qv = sq[tt * 128u + i];
+                k[r] = sk[tt * 128u + i];
+#else
                 float qv = (i < hd) ? sq[tt * 128u + i] : 0.0;
                 k[r] = (i < hd) ? sk[tt * 128u + i] : 0.0;
+#endif
                 sk0 += s[r] * k[r];
                 sq0 += s[r] * qv;
             }
@@ -122,6 +136,10 @@ void main() {
     }
     for (uint r = 0u; r < MAXR; r++) {
         uint i = lane + CL * r;
+#ifdef HD128
+        st[s_base + i] = s[r];
+#else
         if (i < hd) st[s_base + i] = s[r];
+#endif
     }
 }
