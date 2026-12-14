@@ -401,6 +401,19 @@ impl CompressedKvStore {
     }
 
     pub fn compress_f32(src: &[f32]) -> Vec<u8> {
+        let nb = src.len() / 32;
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            let mut out = vec![0u8; nb * 36];
+            unsafe {
+                compress_f32_avx2(src, &mut out);
+            }
+            return out;
+        }
+        Self::compress_f32_scalar(src)
+    }
+
+    fn compress_f32_scalar(src: &[f32]) -> Vec<u8> {
         let mut out = Vec::with_capacity((src.len() / 32) * 36);
         for blk in src.chunks_exact(32) {
             let (mut m0, mut m1, mut m2, mut m3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
@@ -427,6 +440,17 @@ impl CompressedKvStore {
     }
 
     pub fn decompress_f32(src: &[u8], dst: &mut [f32]) {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                decompress_f32_avx2(src, dst);
+            }
+            return;
+        }
+        Self::decompress_f32_scalar(src, dst);
+    }
+
+    fn decompress_f32_scalar(src: &[u8], dst: &mut [f32]) {
         for (blk, out) in src.chunks_exact(36).zip(dst.chunks_exact_mut(32)) {
             let d = f32::from_le_bytes([blk[0], blk[1], blk[2], blk[3]]);
             for i in 0..32 {
@@ -653,6 +677,69 @@ impl KvFileCache {
         }
         self.dirty = false;
         Ok(())
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn compress_f32_avx2(src: &[f32], out: &mut [u8]) {
+    use std::arch::x86_64::*;
+    let nb = src.len() / 32;
+    let abs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFF_FFFF));
+    let perm = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+    let sp = src.as_ptr();
+    let op = out.as_mut_ptr();
+    for b in 0..nb {
+        let p = sp.add(b * 32);
+        let v0 = _mm256_loadu_ps(p);
+        let v1 = _mm256_loadu_ps(p.add(8));
+        let v2 = _mm256_loadu_ps(p.add(16));
+        let v3 = _mm256_loadu_ps(p.add(24));
+
+        let m01 = _mm256_max_ps(_mm256_and_ps(v0, abs_mask), _mm256_and_ps(v1, abs_mask));
+        let m23 = _mm256_max_ps(_mm256_and_ps(v2, abs_mask), _mm256_and_ps(v3, abs_mask));
+        let m = _mm256_max_ps(m01, m23);
+        let m128 = _mm_max_ps(_mm256_castps256_ps128(m), _mm256_extractf128_ps::<1>(m));
+        let m128 = _mm_max_ps(m128, _mm_movehl_ps(m128, m128));
+        let amax = _mm_cvtss_f32(_mm_max_ss(m128, _mm_shuffle_ps::<1>(m128, m128)));
+
+        let d = amax / 127.0;
+        let inv = if d > 0.0 { 1.0 / d } else { 0.0 };
+        let vinv = _mm256_set1_ps(inv);
+
+        let i0 = _mm256_cvtps_epi32(_mm256_mul_ps(v0, vinv));
+        let i1 = _mm256_cvtps_epi32(_mm256_mul_ps(v1, vinv));
+        let i2 = _mm256_cvtps_epi32(_mm256_mul_ps(v2, vinv));
+        let i3 = _mm256_cvtps_epi32(_mm256_mul_ps(v3, vinv));
+
+        let p01 = _mm256_packs_epi32(i0, i1);
+        let p23 = _mm256_packs_epi32(i2, i3);
+        let packed = _mm256_permutevar8x32_epi32(_mm256_packs_epi16(p01, p23), perm);
+
+        let dst = op.add(b * 36);
+        std::ptr::copy_nonoverlapping(d.to_le_bytes().as_ptr(), dst, 4);
+        _mm256_storeu_si256(dst.add(4) as *mut __m256i, packed);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn decompress_f32_avx2(src: &[u8], dst: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let nb = (src.len() / 36).min(dst.len() / 32);
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    for b in 0..nb {
+        let blk = sp.add(b * 36);
+        let d = f32::from_le_bytes(*(blk as *const [u8; 4]));
+        let vd = _mm256_set1_ps(d);
+        let qp = blk.add(4);
+        let out = dp.add(b * 32);
+        for g in 0..4 {
+            let q8 = _mm_loadl_epi64(qp.add(g * 8) as *const __m128i);
+            let f = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(q8)), vd);
+            _mm256_storeu_ps(out.add(g * 8), f);
+        }
     }
 }
 
@@ -897,5 +984,39 @@ mod tests {
         }
         let ms = t0.elapsed().as_secs_f64() * 1e3 / 10.0;
         eprintln!("compress_f32 (16 MiB): {:.3} ms ({:.1} GB/s), bytes={bytes}", ms, 16.0 / ms);
+
+        let comp = CompressedKvStore::compress_f32(&src);
+        let mut dst = vec![0.0f32; src.len()];
+        let t1 = std::time::Instant::now();
+        for _ in 0..10 {
+            CompressedKvStore::decompress_f32(&comp, &mut dst);
+            std::hint::black_box(&dst);
+        }
+        let dms = t1.elapsed().as_secs_f64() * 1e3 / 10.0;
+        eprintln!("decompress_f32 (16 MiB): {:.3} ms ({:.1} GB/s)", dms, 16.0 / dms);
+    }
+
+    #[test]
+    fn compress_decompress_avx2_matches_scalar() {
+        let src: Vec<f32> = (0..4096)
+            .map(|i| if (i / 32) == 5 { 0.0 } else { ((i as f32) * 0.17).sin() * 3.1 })
+            .collect();
+        let fast = CompressedKvStore::compress_f32(&src);
+        let scalar = CompressedKvStore::compress_f32_scalar(&src);
+        assert_eq!(fast.len(), scalar.len());
+        for b in 0..(src.len() / 32) {
+            let off = b * 36;
+            assert_eq!(&fast[off..off + 4], &scalar[off..off + 4]);
+            for i in 0..32 {
+                let a = fast[off + 4 + i] as i8 as i32;
+                let s = scalar[off + 4 + i] as i8 as i32;
+                assert!((a - s).abs() <= 1, "blk={b} i={i}: fast={a} scalar={s}");
+            }
+        }
+        let mut d_fast = vec![0.0f32; src.len()];
+        let mut d_scalar = vec![0.0f32; src.len()];
+        CompressedKvStore::decompress_f32(&fast, &mut d_fast);
+        CompressedKvStore::decompress_f32_scalar(&fast, &mut d_scalar);
+        assert_eq!(d_fast, d_scalar);
     }
 }
