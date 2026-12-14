@@ -1623,7 +1623,7 @@ impl Qwen4VkExec {
         let (eps, _) = self.cpu.eps_base();
         let b = &self.b;
         let (nn, st) = (n as u32, streams as u32);
-        rec.rms_norm_groups_io(&b.res, 0, st * nn, &hc.norm, 0, &b.xn, 0, st * nn, nn, eps, bt, st);
+        rec.rms_norm_groups_quant_io(&b.res, 0, st * nn, &hc.norm, 0, &b.xn, 0, st * nn, nn, eps, bt, st);
         rec.barrier();
         Self::mm(rec, &hc.down, 0, hc.down.m, &b.xn, &b.li, bt);
         rec.barrier();

@@ -101,6 +101,87 @@ impl<'a> Recorder<'a> {
         batch: u32,
         groups: u32,
     ) {
+        self.rms_norm_groups_impl(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups, false);
+    }
+
+    /// `rms_norm_groups_io` plus fused Q8 quantization of the output rows into the q8 scratch
+    /// (same blocks/formulas as quantize_q8_mode, cache-seeded for the following matmul).
+    /// Falls back to plain rms_norm_groups_io when the int8 path cannot quantize this shape
+    /// (same gates as quantize_q8_mode, plus n % 512 == 0 for the fused reduction mapping)
+    /// or Q256 mode is on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rms_norm_groups_quant_io(
+        &mut self,
+        x: &Buffer,
+        x_off: u64,
+        x_stride: u32,
+        w: &Buffer,
+        w_off: u64,
+        out: &Buffer,
+        out_off: u64,
+        out_stride: u32,
+        n: u32,
+        eps: f32,
+        batch: u32,
+        groups: u32,
+    ) {
+        self.rms_norm_groups_impl(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups, true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rms_norm_groups_impl(
+        &mut self,
+        x: &Buffer,
+        x_off: u64,
+        x_stride: u32,
+        w: &Buffer,
+        w_off: u64,
+        out: &Buffer,
+        out_off: u64,
+        out_stride: u32,
+        n: u32,
+        eps: f32,
+        batch: u32,
+        groups: u32,
+        quantize: bool,
+    ) {
+        if quantize {
+            let total = batch as u64 * out_stride as u64;
+            let bytes = (total + total / 2).next_multiple_of(256);
+            if crate::select::prefill_q256() || !self.mmq || batch < 32 || !x_off.is_multiple_of(4) || !w_off.is_multiple_of(4) || !out_off.is_multiple_of(4) || !n.is_multiple_of(512) || !out_stride.is_multiple_of(32) || bytes > crate::select::Q8_SCRATCH_BYTES {
+                self.rms_norm_groups_io(x, x_off, x_stride, w, w_off, out, out_off, out_stride, n, eps, batch, groups);
+                return;
+            }
+            if self.q8_cursor + bytes > crate::select::Q8_SCRATCH_BYTES {
+                self.barrier();
+                self.q8_cursor = 0;
+            }
+            let q_off = self.q8_cursor;
+            self.q8_cursor += bytes;
+            let pc = [
+                off_u32(x_off),
+                off_u32(w_off),
+                off_u32(out_off),
+                n,
+                eps.to_bits(),
+                x_stride,
+                out_stride,
+                if groups > 1 { n } else { 0 },
+                (q_off / 4) as u32,
+                ((q_off + total) / 16) as u32,
+            ];
+            let q8 = self.ctx.q8_scratch;
+            self.dispatch_raw(
+                &self.ctx.pipelines.rms_norm_quant,
+                &[x.buf, w.buf, out.buf, q8, q8],
+                bytemuck::cast_slice(&pc),
+                groups,
+                batch,
+                1,
+            );
+            self.q8_cache_put((out.buf, out_off, out_stride, batch, q_off));
+            return;
+        }
         let pc = [
             off_u32(x_off),
             off_u32(w_off),

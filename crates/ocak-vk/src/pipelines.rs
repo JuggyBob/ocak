@@ -23,6 +23,7 @@ pub(crate) struct PipelineBundle {
 
 pub(crate) struct Pipelines {
     pub(crate) rms_norm: PipelineBundle,
+    pub(crate) rms_norm_quant: PipelineBundle,
     pub(crate) add_rms_norm: PipelineBundle,
     pub(crate) add: PipelineBundle,
     pub(crate) add_scaled: PipelineBundle,
@@ -169,6 +170,7 @@ impl Pipelines {
     pub(crate) unsafe fn destroy(&self, dev: &Device) {
         for p in [
             &self.rms_norm,
+            &self.rms_norm_quant,
             &self.add_rms_norm,
             &self.add,
             &self.add_scaled,
@@ -417,6 +419,7 @@ impl Pipelines {
         };
         Ok(Pipelines {
             rms_norm: bp(include_bytes!(concat!(env!("OUT_DIR"), "/rms_norm.spv")), "rms_norm", 3, 32)?,
+            rms_norm_quant: bp(include_bytes!(concat!(env!("OUT_DIR"), "/rms_norm_quant.spv")), "rms_norm_quant", 5, 40)?,
                         add_rms_norm: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add_rms_norm.spv")), "add_rms_norm", 4, 24)?,
             add: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add.spv")), "add", 2, 12)?,
             add_scaled: bp(include_bytes!(concat!(env!("OUT_DIR"), "/add_scaled.spv")), "add_scaled", 2, 16)?,
