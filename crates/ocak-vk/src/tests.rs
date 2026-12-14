@@ -714,6 +714,60 @@ fn vk_mla_attn_prefill_matches_split() {
     }
 }
 
+#[test]
+#[ignore = "benchmark"]
+fn vk_mla_attn_prefill_bench() {
+    let c = ctx();
+    let mut rng = Lcg(31337);
+    let (nh, latent, n_rot, nope) = (32usize, 512usize, 64usize, 128usize);
+    let key_dim = nope + n_rot;
+    let half_hd = (latent + n_rot) / 2;
+    let (pos, batch) = (4096usize, 512usize);
+    let n_keys = pos + batch;
+    let ql: Vec<f32> = (0..batch * nh * latent).map(|_| rng.f() * 2.0).collect();
+    let qf: Vec<f32> = (0..batch * nh * key_dim).map(|_| rng.f() * 2.0).collect();
+    let kv: Vec<u32> = (0..n_keys * half_hd)
+        .map(|_| (f16::from_f32(rng.f()).to_bits() as u32) | ((f16::from_f32(rng.f()).to_bits() as u32) << 16))
+        .collect();
+    let up = |v: &[f32]| {
+        let b = c.create_device_buffer((v.len() * 4) as u64).unwrap();
+        c.upload(&b, 0, bytemuck::cast_slice(v)).unwrap();
+        b
+    };
+    let (bql, bqf) = (up(&ql), up(&qf));
+    let bkv = c.create_device_buffer((kv.len() * 4) as u64).unwrap();
+    c.upload(&bkv, 0, bytemuck::cast_slice(&kv)).unwrap();
+    let bo = c.create_device_buffer((batch * nh * latent * 4) as u64).unwrap();
+
+    let run = |iters: usize| {
+        let mut rec = c.begin();
+        for _ in 0..iters {
+            rec.mla_attn_batch(
+                &bql,
+                &bqf,
+                &bkv,
+                &bo,
+                nh as u32,
+                key_dim as u32,
+                nope as u32,
+                n_rot as u32,
+                latent as u32,
+                pos as u32,
+                0,
+                0.07,
+                batch as u32,
+            );
+        }
+        rec.finish_and_wait().unwrap();
+    };
+    run(2); // warmup
+    let iters = 20;
+    let t0 = std::time::Instant::now();
+    run(iters);
+    let ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+    println!("mla_attn_prefill (pos={pos}, batch={batch}, nh={nh}): {ms:.3} ms/call");
+}
+
 /// Softmax router with renormalized top-k weights (Qwen3-MoE), batch of 3 tokens, against a CPU reference.
 #[test]
 fn vk_moe_topk_softmax_matches_cpu() {
