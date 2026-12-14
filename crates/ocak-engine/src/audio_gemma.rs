@@ -356,17 +356,8 @@ impl GemmaAudioEncoder {
         let n_mel = self.n_mel;
         let mut mel = vec![0f32; n_frames * n_mel];
         mel.par_chunks_mut(n_mel).enumerate().for_each(|(t, out)| {
-            let frame: Vec<f32> = (0..N_FFT).map(|j| padded[t * HOP + j] * self.window[j]).collect();
-            let mut mag = vec![0f32; n_bins];
-            for (k, m) in mag.iter_mut().enumerate() {
-                let (mut re, mut im) = (0f32, 0f32);
-                for (j, &x) in frame.iter().enumerate().take(WINDOW) {
-                    let q = (j * k) % N_FFT;
-                    re += x * self.cos[q];
-                    im += x * self.sin[q];
-                }
-                *m = (re * re + im * im).sqrt();
-            }
+            let mut mag = [0f32; N_FFT / 2 + 1];
+            fft_mag_512(&padded[t * HOP..t * HOP + WINDOW], &self.window, &self.cos, &self.sin, &mut mag);
             for (i, o) in out.iter_mut().enumerate() {
                 let s = dot(&self.mel_filters[i * n_bins..(i + 1) * n_bins], &mag);
                 *o = s.max(1e-3).ln();
@@ -632,6 +623,43 @@ fn mel_tables(n_mel: usize) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     (filt, window, cos, sin)
 }
 
+/// Iterative 512-point radix-2 Cooley-Tukey FFT magnitude for a real `WINDOW`-sample frame
+/// zero-padded to `N_FFT = 512`, using the precomputed `cos`/`sin` tables on stack buffers.
+fn fft_mag_512(seg: &[f32], window: &[f32], cos: &[f32], sin: &[f32], mag: &mut [f32; N_FFT / 2 + 1]) {
+    let mut re = [0.0f32; N_FFT];
+    let mut im = [0.0f32; N_FFT];
+    const SHIFT: u32 = usize::BITS - N_FFT.trailing_zeros();
+    for j in 0..WINDOW {
+        re[j.reverse_bits() >> SHIFT] = seg[j] * window[j];
+    }
+    let mut half = 1usize;
+    while half < N_FFT {
+        let len = half << 1;
+        let step = N_FFT / len;
+        let mut base = 0usize;
+        while base < N_FFT {
+            for k in 0..half {
+                let q = k * step;
+                let wr = cos[q];
+                let wi = sin[q];
+                let i = base + k;
+                let j = i + half;
+                let tr = wr * re[j] - wi * im[j];
+                let ti = wr * im[j] + wi * re[j];
+                re[j] = re[i] - tr;
+                im[j] = im[i] - ti;
+                re[i] += tr;
+                im[i] += ti;
+            }
+            base += len;
+        }
+        half = len;
+    }
+    for (k, m) in mag.iter_mut().enumerate() {
+        *m = (re[k] * re[k] + im[k] * im[k]).sqrt();
+    }
+}
+
 /// `[MAX_PAST + 1][d]` sinusoidal table: row r encodes relative distance r (sin half, then cos half).
 pub(crate) fn rel_pos_table(d: usize) -> Vec<f32> {
     let half = d / 2;
@@ -791,5 +819,66 @@ mod tests {
             cosine(&ours, &reference)
         );
         assert!(worst > 0.999, "worst token cosine {worst}");
+    }
+
+    #[test]
+    fn fft_mag_512_matches_dft() {
+        let (_, window, cos, sin) = mel_tables(128);
+        let seg: Vec<f32> = (0..WINDOW)
+            .map(|j| ((j as f32) * 0.19).sin() + 0.3 * ((j as f32) * 0.73).cos())
+            .collect();
+        let mut fast = [0.0f32; N_FFT / 2 + 1];
+        fft_mag_512(&seg, &window, &cos, &sin, &mut fast);
+        let mut max_err = 0.0f32;
+        for (k, &f) in fast.iter().enumerate() {
+            let (mut re, mut im) = (0.0f32, 0.0f32);
+            for j in 0..WINDOW {
+                let x = seg[j] * window[j];
+                let q = (j * k) % N_FFT;
+                re += x * cos[q];
+                im += x * sin[q];
+            }
+            let r = (re * re + im * im).sqrt();
+            max_err = max_err.max((f - r).abs());
+        }
+        assert!(max_err < 1e-4, "fft_mag_512 max_err={max_err}");
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn fft_mag_512_bench() {
+        let (_, window, cos, sin) = mel_tables(128);
+        let seg: Vec<f32> = (0..WINDOW).map(|j| ((j as f32) * 0.19).sin()).collect();
+        let frames = 3000usize; // 30s audio segment
+        let mut mag = [0.0f32; N_FFT / 2 + 1];
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..frames {
+            fft_mag_512(&seg, &window, &cos, &sin, &mut mag);
+            std::hint::black_box(&mag);
+        }
+        let dt_fft = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..frames {
+            for (k, m) in mag.iter_mut().enumerate() {
+                let (mut re, mut im) = (0.0f32, 0.0f32);
+                for j in 0..WINDOW {
+                    let x = seg[j] * window[j];
+                    let q = (j * k) % N_FFT;
+                    re += x * cos[q];
+                    im += x * sin[q];
+                }
+                *m = (re * re + im * im).sqrt();
+            }
+            std::hint::black_box(&mag);
+        }
+        let dt_dft = t1.elapsed();
+        println!(
+            "audio_gemma 30s (3000 frames) STFT: dft={:.2} ms, radix2_fft={:.2} ms ({:.1}x)",
+            dt_dft.as_secs_f64() * 1e3,
+            dt_fft.as_secs_f64() * 1e3,
+            dt_dft.as_secs_f64() / dt_fft.as_secs_f64()
+        );
     }
 }
