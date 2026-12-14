@@ -1515,6 +1515,11 @@ fn vk_qmm_grouped_matches_qmv() {
         WType::NVFP4,
         WType::Q6K,
         WType::IQ2S,
+        WType::IQ2XXS,
+        WType::IQ2XS,
+        WType::IQ3XXS,
+        WType::IQ1S,
+        WType::IQ1M,
     ]
     .into_iter()
     .flat_map(|wt| [(wt, false), (wt, true)])
