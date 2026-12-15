@@ -1417,12 +1417,12 @@ fn live_stats_enabled() -> bool {
         let mut stat_lookup_a0 = 0usize;
         if live_stats {
             let secs = prompt_ms / 1000.0;
+            let tps = if secs > 0.0 { prefill_eval_n as f64 / secs } else { 0.0 };
+            let cache_pct = if prompt_len > 0 { 100.0 * cache_n as f64 / prompt_len as f64 } else { 0.0 };
+            let ctx_pct = if self.max_ctx > 0 { 100.0 * prompt_len as f64 / self.max_ctx as f64 } else { 0.0 };
             eprintln!(
-                "[speed] prefill: {} tok in {:.2}s = {:.1} tok/s{}",
-                prefill_eval_n,
-                secs,
-                if secs > 0.0 { prefill_eval_n as f64 / secs } else { 0.0 },
-                if cache_n > 0 { format!(" (cache {} tok)", cache_n) } else { String::new() }
+                "[speed] prefill: {} new tok in {:.2}s = {:.1} tok/s | ctx {} tok ({:.1}% of {}) reused {} tok ({:.1}%)",
+                prefill_eval_n, secs, tps, prompt_len, ctx_pct, self.max_ctx, cache_n, cache_pct
             );
         }
 
