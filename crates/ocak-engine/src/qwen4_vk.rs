@@ -563,6 +563,13 @@ fn mtp_memory(m: &GgufFile, max_ctx: usize) -> (u64, u64) {
     (dense + kv + 48 * slice + (128 << 20), exps)
 }
 
+/// Periodic recurrent-state snapshots for Qwen4 prefix reuse (env `OCAK_QWEN4_REC_SNAP=0` disables;
+/// on by default — exports reuse the linear-state payload, imports fail safe on size mismatch).
+fn recurrent_snap_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OCAK_QWEN4_REC_SNAP").map_or(true, |v| v != "0"))
+}
+
 impl Qwen4VkExec {
     pub fn new(g: Arc<GgufFile>, max_ctx: usize) -> Result<Self, EngineError> {
         let ctx = VkContext::new().map_err(be)?;
@@ -2751,6 +2758,21 @@ impl Executor for Qwen4VkExec {
     }
 
     /// Whole-sequence state for prefix reuse: token history, PLE conv history, DeltaNet conv/SSM states.
+    fn supports_recurrent_export(&self) -> bool {
+        recurrent_snap_enabled()
+    }
+
+    fn export_recurrent(&mut self) -> Result<Option<Vec<u8>>, EngineError> {
+        // Same payload as export_linear_state (token history + PLE conv history + per-layer
+        // DeltaNet conv/SSM states): the periodic snapshot path reuses this verbatim, so
+        // import must rebuild the CPU-side history/rope positions from the carried tokens.
+        self.export_linear_state()
+    }
+
+    fn import_recurrent(&mut self, data: &[u8]) -> Result<bool, EngineError> {
+        self.import_linear_state(data)
+    }
+
     fn export_linear_state(&mut self) -> Result<Option<Vec<u8>>, EngineError> {
         let (toks, _) = self.cpu.cpu_snapshot();
         let (n, streams, _, _, _, _) = self.cpu.dims();
