@@ -2057,7 +2057,7 @@ impl Qwen4VkExec {
             );
             rec.barrier();
             if rec
-                .quantize_swiglu_q8(&b.e_gate, 0, &b.e_up, 0, &b.e_act, 0, n_ffe, bt * n_used)
+                .quantize_swiglu_q8(&b.e_gate, 0, &b.e_up, 0, &b.e_act, 0, n_ffe, bt * n_used, e.down.ty, false)
                 .is_none()
             {
                 rec.swiglu(&b.e_gate, 0, &b.e_up, 0, &b.e_act, 0, bt * n_used * n_ffe);

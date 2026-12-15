@@ -163,6 +163,8 @@ impl<'a> Recorder<'a> {
         act_off: u64,
         k: u32,
         rows: u32,
+        down_ty: WType,
+        require_min_batch: bool,
     ) -> Option<u64> {
         if !swiglu_fuse_enabled()
             || !self.mmq
@@ -170,6 +172,9 @@ impl<'a> Recorder<'a> {
             || !up_off.is_multiple_of(4)
             || !act_off.is_multiple_of(4)
             || !k.is_multiple_of(32)
+            || qmmq_index(down_ty).is_none()
+            || (require_min_batch && rows < qmmt_min_batch())
+            || (prefill_q256() && k.is_multiple_of(256))
         {
             return None;
         }
