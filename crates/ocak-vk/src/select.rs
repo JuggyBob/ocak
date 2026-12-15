@@ -119,11 +119,12 @@ pub fn idx_score_slice() -> u32 {
 }
 
 /// Chunkwise-parallel DeltaNet for large prefill batches (deltanet_chunk_128;
-/// env OCAK_DELTANET_CHUNK=1 enables). Reassociates the recurrence within a chunk.
-/// Measured: +1.3% prefill at 8K CLI but -0.6% pure daemon @64K, so off by default.
+/// env OCAK_DELTANET_CHUNK=0 disables). Reassociates the recurrence within a chunk.
+/// Measured (daemon, 64K-token prefill, adjacent pairs): on 939.6/944.4 vs off
+/// 896.6/921.2 tok/s (+2.5..4.8%), so on by default.
 pub(crate) fn deltanet_chunk() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("OCAK_DELTANET_CHUNK").is_ok_and(|v| v != "0"))
+    *V.get_or_init(|| std::env::var("OCAK_DELTANET_CHUNK").map_or(true, |v| v != "0"))
 }
 
 /// Split-K target workgroup count for small-m tiled matmuls (env OCAK_QMM_SPLITK, default 160).
