@@ -1,0 +1,66 @@
+; Version: 1.3
+               OpCapability Shader
+               OpCapability CooperativeMatrixKHR
+               OpCapability Int8
+               OpCapability SubgroupDispatch
+               OpExtension "SPV_KHR_cooperative_matrix"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main"
+               OpExecutionMode %main LocalSize 64 1 1
+               OpExecutionMode %main SubgroupSize 64
+               OpName %main "main"
+               OpDecorate %BufA Block
+               OpMemberDecorate %BufA 0 Offset 0
+               OpDecorate %ina DescriptorSet 0
+               OpDecorate %ina Binding 0
+               OpDecorate %BufB Block
+               OpMemberDecorate %BufB 0 Offset 0
+               OpDecorate %inb DescriptorSet 0
+               OpDecorate %inb Binding 1
+               OpDecorate %BufC Block
+               OpMemberDecorate %BufC 0 Offset 0
+               OpDecorate %outc DescriptorSet 0
+               OpDecorate %outc Binding 2
+               OpDecorate %BufZ Block
+               OpMemberDecorate %BufZ 0 Offset 0
+               OpDecorate %inz DescriptorSet 0
+               OpDecorate %inz Binding 3
+%void = OpTypeVoid
+%uint = OpTypeInt 32 0
+%int = OpTypeInt 32 1
+%i8 = OpTypeInt 8 1
+%c0 = OpConstant %uint 0
+%c16 = OpConstant %uint 16
+%cscope = OpConstant %uint 3
+%i8arr = OpTypeRuntimeArray %i8
+%BufA = OpTypeStruct %i8arr
+%ptr_a_t = OpTypePointer StorageBuffer %BufA
+%BufB = OpTypeStruct %i8arr
+%ptr_b_t = OpTypePointer StorageBuffer %BufB
+%iarr = OpTypeRuntimeArray %int
+%BufC = OpTypeStruct %iarr
+%ptr_c_t = OpTypePointer StorageBuffer %BufC
+%BufZ = OpTypeStruct %iarr
+%ptr_z_t = OpTypePointer StorageBuffer %BufZ
+%ptr_i8 = OpTypePointer StorageBuffer %i8
+%ptr_int = OpTypePointer StorageBuffer %int
+%coopA = OpTypeCooperativeMatrixKHR %i8 %cscope %c16 %c16 %c16
+%coopC = OpTypeCooperativeMatrixKHR %int %cscope %c16 %c16 %c16
+%ina = OpVariable %ptr_a_t StorageBuffer
+%inb = OpVariable %ptr_b_t StorageBuffer
+%outc = OpVariable %ptr_c_t StorageBuffer
+%inz = OpVariable %ptr_z_t StorageBuffer
+%fnty = OpTypeFunction %void
+%main = OpFunction %void None %fnty
+%entry = OpLabel
+%pa = OpAccessChain %ptr_i8 %ina %c0 %c0
+%a = OpCooperativeMatrixLoadKHR %coopA %pa %c16 %c0
+%pb = OpAccessChain %ptr_i8 %inb %c0 %c0
+%b = OpCooperativeMatrixLoadKHR %coopA %pb %c16 %c0
+%pzz = OpAccessChain %ptr_int %inz %c0 %c0
+%cz = OpCooperativeMatrixLoadKHR %coopC %pzz %c16 %c0
+%c = OpCooperativeMatrixMulAddKHR %coopC %a %b %cz
+%po = OpAccessChain %ptr_int %outc %c0 %c0
+OpCooperativeMatrixStoreKHR %po %c %c16 %c0
+OpReturn
+OpFunctionEnd
