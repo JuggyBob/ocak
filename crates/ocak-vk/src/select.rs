@@ -55,6 +55,14 @@ pub(crate) fn qmmq_index(ty: WType) -> Option<usize> {
 }
 
 /// Integer-dot prefill matmuls are on unless OCAK_MMQ=0.
+/// Fused swiglu+quantize for the grouped down projection (env `OCAK_SWIGLU_FUSE=0` disables).
+/// Measured (daemon, 64K-token prefill, adjacent pairs): on 945.1/944.3 vs off
+/// 933.8/940.5 tok/s, output bit-identical, so on by default.
+pub(crate) fn swiglu_fuse_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OCAK_SWIGLU_FUSE").map_or(true, |v| v != "0"))
+}
+
 pub(crate) fn mmq_enabled() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("OCAK_MMQ").map_or(true, |v| v != "0"))
