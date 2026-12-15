@@ -1411,6 +1411,10 @@ fn live_stats_enabled() -> bool {
         let mut stat_t0 = Instant::now();
         let mut stat_n = 0usize;
         let mut stat_total = 0usize;
+        let mut stat_drafted0 = 0usize;
+        let mut stat_accepted0 = 0usize;
+        let mut stat_lookup_d0 = 0usize;
+        let mut stat_lookup_a0 = 0usize;
         if live_stats {
             let secs = prompt_ms / 1000.0;
             eprintln!(
@@ -1542,7 +1546,22 @@ fn live_stats_enabled() -> bool {
             stat_total += 1;
             if live_stats && stat_n >= 32 {
                 let el = stat_t0.elapsed().as_secs_f64();
-                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total)", stat_n as f64 / el, stat_n, stat_total);
+                let dd = mtp_drafted.saturating_sub(stat_drafted0);
+                let da = mtp_accepted.saturating_sub(stat_accepted0);
+                stat_drafted0 = mtp_drafted;
+                stat_accepted0 = mtp_accepted;
+                let mut suf = String::new();
+                if dd > 0 {
+                    suf += &format!(" draft {}/{} ({:.0}%)", da, dd, 100.0 * da as f64 / dd as f64);
+                }
+                let ld = lk_total_drafted.saturating_sub(stat_lookup_d0);
+                let la = lk_total_accepted.saturating_sub(stat_lookup_a0);
+                stat_lookup_d0 = lk_total_drafted;
+                stat_lookup_a0 = lk_total_accepted;
+                if ld > 0 {
+                    suf += &format!(" lookup {}/{} ({:.0}%)", la, ld, 100.0 * la as f64 / ld as f64);
+                }
+                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total){}", stat_n as f64 / el, stat_n, stat_total, suf);
                 stat_t0 = Instant::now();
                 stat_n = 0;
             }
@@ -1673,7 +1692,22 @@ fn live_stats_enabled() -> bool {
             stat_total += 1;
             if live_stats && stat_n >= 32 {
                 let el = stat_t0.elapsed().as_secs_f64();
-                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total)", stat_n as f64 / el, stat_n, stat_total);
+                let dd = mtp_drafted.saturating_sub(stat_drafted0);
+                let da = mtp_accepted.saturating_sub(stat_accepted0);
+                stat_drafted0 = mtp_drafted;
+                stat_accepted0 = mtp_accepted;
+                let mut suf = String::new();
+                if dd > 0 {
+                    suf += &format!(" draft {}/{} ({:.0}%)", da, dd, 100.0 * da as f64 / dd as f64);
+                }
+                let ld = lk_total_drafted.saturating_sub(stat_lookup_d0);
+                let la = lk_total_accepted.saturating_sub(stat_lookup_a0);
+                stat_lookup_d0 = lk_total_drafted;
+                stat_lookup_a0 = lk_total_accepted;
+                if ld > 0 {
+                    suf += &format!(" lookup {}/{} ({:.0}%)", la, ld, 100.0 * la as f64 / ld as f64);
+                }
+                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total){}", stat_n as f64 / el, stat_n, stat_total, suf);
                 stat_t0 = Instant::now();
                 stat_n = 0;
             }
@@ -1792,7 +1826,22 @@ fn live_stats_enabled() -> bool {
             stat_total += 1;
             if live_stats && stat_n >= 32 {
                 let el = stat_t0.elapsed().as_secs_f64();
-                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total)", stat_n as f64 / el, stat_n, stat_total);
+                let dd = mtp_drafted.saturating_sub(stat_drafted0);
+                let da = mtp_accepted.saturating_sub(stat_accepted0);
+                stat_drafted0 = mtp_drafted;
+                stat_accepted0 = mtp_accepted;
+                let mut suf = String::new();
+                if dd > 0 {
+                    suf += &format!(" draft {}/{} ({:.0}%)", da, dd, 100.0 * da as f64 / dd as f64);
+                }
+                let ld = lk_total_drafted.saturating_sub(stat_lookup_d0);
+                let la = lk_total_accepted.saturating_sub(stat_lookup_a0);
+                stat_lookup_d0 = lk_total_drafted;
+                stat_lookup_a0 = lk_total_accepted;
+                if ld > 0 {
+                    suf += &format!(" lookup {}/{} ({:.0}%)", la, ld, 100.0 * la as f64 / ld as f64);
+                }
+                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total){}", stat_n as f64 / el, stat_n, stat_total, suf);
                 stat_t0 = Instant::now();
                 stat_n = 0;
             }
@@ -1856,7 +1905,22 @@ fn live_stats_enabled() -> bool {
             stat_total += 1;
             if live_stats && stat_n >= 32 {
                 let el = stat_t0.elapsed().as_secs_f64();
-                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total)", stat_n as f64 / el, stat_n, stat_total);
+                let dd = mtp_drafted.saturating_sub(stat_drafted0);
+                let da = mtp_accepted.saturating_sub(stat_accepted0);
+                stat_drafted0 = mtp_drafted;
+                stat_accepted0 = mtp_accepted;
+                let mut suf = String::new();
+                if dd > 0 {
+                    suf += &format!(" draft {}/{} ({:.0}%)", da, dd, 100.0 * da as f64 / dd as f64);
+                }
+                let ld = lk_total_drafted.saturating_sub(stat_lookup_d0);
+                let la = lk_total_accepted.saturating_sub(stat_lookup_a0);
+                stat_lookup_d0 = lk_total_drafted;
+                stat_lookup_a0 = lk_total_accepted;
+                if ld > 0 {
+                    suf += &format!(" lookup {}/{} ({:.0}%)", la, ld, 100.0 * la as f64 / ld as f64);
+                }
+                eprintln!("[speed] decode: {:.1} tok/s (avg over last {} tok, {} total){}", stat_n as f64 / el, stat_n, stat_total, suf);
                 stat_t0 = Instant::now();
                 stat_n = 0;
             }
